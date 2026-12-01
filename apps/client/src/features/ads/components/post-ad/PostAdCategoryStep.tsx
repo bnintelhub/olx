@@ -1,6 +1,7 @@
 import React, { useMemo } from 'react';
 import { Search, ChevronRight, ArrowLeft, Layers, Check, X, FolderTree } from 'lucide-react';
 import { Category } from '@/types';
+import { resolveCategoryImageUrl } from '@/lib/utils';
 
 interface PostAdCategoryStepProps {
   categoriesTree: Category[];
@@ -14,20 +15,7 @@ interface PostAdCategoryStepProps {
 }
 
 function resolveCategoryPhoto(cat: Category, parent?: Category | null): string | null {
-  const direct =
-    cat.image?.url ||
-    (cat.iconUrl && (cat.iconUrl.startsWith('http') || cat.iconUrl.startsWith('/')) ? cat.iconUrl : null);
-
-  if (direct) return direct;
-
-  if (parent) {
-    const parentDirect =
-      parent.image?.url ||
-      (parent.iconUrl && (parent.iconUrl.startsWith('http') || parent.iconUrl.startsWith('/')) ? parent.iconUrl : null);
-    if (parentDirect) return parentDirect;
-  }
-
-  return null;
+  return resolveCategoryImageUrl(cat) || resolveCategoryImageUrl(parent);
 }
 
 export const PostAdCategoryStep: React.FC<PostAdCategoryStepProps> = ({

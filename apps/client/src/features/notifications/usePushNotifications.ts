@@ -2,6 +2,7 @@ import { useState, useEffect, useCallback, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { toast } from 'sonner';
 import { useAuth } from '@/context/useAuth';
+import { useChatUnreadStore } from '@/features/chat/stores/useChatUnreadStore';
 import { apiClient } from '@/lib/api-client';
 import { playNotificationSound } from '@/lib/soundService';
 import {
@@ -9,12 +10,57 @@ import {
   requestAndRegisterPushToken,
   setupForegroundPushListener,
 } from './firebaseMessaging';
+import { claimChatNotification } from './notificationDeduplicator';
 
-export function usePushNotifications() {
+// Module-level singleton guards prevent duplicate listeners under StrictMode or multi-hook mounts
+let foregroundUnsubscribe: (() => void) | null = null;
+let foregroundSetupPromise: Promise<void> | null = null;
+let foregroundListenerRefs = 0;
+let activeForegroundCallback: ((payload: any) => void) | null = null;
+let lastAutoSyncedUserId: string | null = null;
+
+function attachSingletonForegroundListener(handler: (payload: any) => void): () => void {
+  foregroundListenerRefs += 1;
+  activeForegroundCallback = handler;
+
+  if (!foregroundUnsubscribe && !foregroundSetupPromise) {
+    foregroundSetupPromise = setupForegroundPushListener((payload) => {
+      activeForegroundCallback?.(payload);
+    })
+      .then((unsub) => {
+        if (foregroundListenerRefs <= 0) {
+          unsub?.();
+          return;
+        }
+        foregroundUnsubscribe = unsub;
+      })
+      .catch((err) => {
+        console.warn('[Push] Foreground listener setup skipped:', err);
+      })
+      .finally(() => {
+        foregroundSetupPromise = null;
+      });
+  }
+
+  return () => {
+    foregroundListenerRefs = Math.max(0, foregroundListenerRefs - 1);
+    if (foregroundListenerRefs === 0) {
+      activeForegroundCallback = null;
+      if (foregroundUnsubscribe) {
+        foregroundUnsubscribe();
+        foregroundUnsubscribe = null;
+      }
+    }
+  };
+}
+
+export function usePushNotifications(options?: { listenForeground?: boolean }) {
+  const listenForeground = Boolean(options?.listenForeground);
   const navigate = useNavigate();
   const navigateRef = useRef(navigate);
   navigateRef.current = navigate;
   const { user } = useAuth();
+  const userId = user?.id;
   const [permission, setPermission] = useState<NotificationPermission | 'unsupported'>('default');
   const [isRegistering, setIsRegistering] = useState(false);
 
@@ -26,48 +72,64 @@ export function usePushNotifications() {
     }
   }, []);
 
-  // Auto-sync token if permission is already granted for logged-in user
+  // Auto-sync token once per logged-in user if permission is already granted
   useEffect(() => {
-    if (!user || permission !== 'granted' || !isFirebaseConfigured()) return;
+    if (!userId) {
+      lastAutoSyncedUserId = null;
+      return;
+    }
+    if (permission !== 'granted' || !isFirebaseConfigured()) return;
+    if (lastAutoSyncedUserId === userId) return;
+    lastAutoSyncedUserId = userId;
     void requestAndRegisterPushToken().catch((err) => {
+      lastAutoSyncedUserId = null;
       console.warn('[FCM] Token auto-sync skipped:', err);
     });
-  }, [user, permission]);
+  }, [userId, permission]);
 
-  // Handle foreground notifications with a toast banner and chime
+  // Handle foreground FCM notifications once via singleton listener
   useEffect(() => {
-    if (!user || !isFirebaseConfigured()) return;
+    if (!listenForeground || !userId || !isFirebaseConfigured()) return;
 
-    let unsubscribe: (() => void) | null = null;
-    void setupForegroundPushListener((payload) => {
-      playNotificationSound();
+    return attachSingletonForegroundListener((payload) => {
+      const conversationId = payload.data?.conversationId;
+      const activeChatId = useChatUnreadStore.getState().activeConversationId;
+      if (conversationId && activeChatId === conversationId && document.visibilityState === 'visible') {
+        return;
+      }
 
       const title = payload.notification?.title || payload.data?.title || payload.data?.senderName || 'New Message';
       const body = payload.notification?.body || payload.data?.body || payload.data?.messageText || 'Sent a new message';
-      const conversationId = payload.data?.conversationId;
+
+      const { allowed, toastId } = claimChatNotification({
+        messageId: payload.data?.messageId,
+        conversationId,
+        text: body,
+      });
+      if (!allowed) return;
+
+      playNotificationSound();
+
+      const clickTarget =
+        payload.data?.clickUrl ||
+        payload.data?.click_action ||
+        (conversationId ? `/chat?conversationId=${encodeURIComponent(conversationId)}` : null);
 
       toast(title, {
+        id: toastId,
         description: body,
         duration: 5000,
-        action: conversationId
+        action: clickTarget
           ? {
               label: 'View',
               onClick: () => {
-                navigateRef.current(`/chat?conversationId=${conversationId}`);
+                navigateRef.current(clickTarget);
               },
             }
           : undefined,
       });
-    }).then((unsub) => {
-      unsubscribe = unsub;
-    }).catch((err) => {
-      console.warn('[Push] Foreground listener setup skipped:', err);
     });
-
-    return () => {
-      if (unsubscribe) unsubscribe();
-    };
-  }, [user]);
+  }, [listenForeground, userId]);
 
   const enablePush = useCallback(async () => {
     if (typeof window === 'undefined' || !('Notification' in window)) {
@@ -78,14 +140,11 @@ export function usePushNotifications() {
 
     setIsRegistering(true);
     try {
-      // 1. Direct browser notification permission request
       const result = await Notification.requestPermission();
       setPermission(result);
 
       if (result === 'granted') {
         toast.success('Chat notifications enabled!');
-
-        // Instant audio & desktop notification confirmation
         try {
           playNotificationSound();
           new Notification('BLX Orbit — Chat Alerts Active', {
@@ -97,13 +156,11 @@ export function usePushNotifications() {
           console.warn('[Push] Welcome notification skipped:', e);
         }
 
-        // 2. Register FCM push token if available
         try {
           await requestAndRegisterPushToken();
         } catch (fcmErr) {
           console.warn('[FCM] Token registration skipped:', fcmErr);
         }
-
         return true;
       }
 
@@ -139,4 +196,3 @@ export function usePushNotifications() {
     sendTestNotification,
   };
 }
-

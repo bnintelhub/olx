@@ -81,11 +81,11 @@ export const AdCard: React.FC<AdCardProps> = ({
   return (
     <div
       onClick={handleCardClick}
-      className="group bg-white rounded-2xl border border-slate-200/80 hover:border-slate-300 overflow-hidden hover:shadow-md hover:-translate-y-1 transition-all duration-200 cursor-pointer flex flex-col h-full relative"
+      className="group bg-white rounded-xl sm:rounded-2xl border border-slate-200/80 hover:border-slate-300 overflow-hidden hover:shadow-md hover:-translate-y-1 transition-all duration-200 cursor-pointer flex flex-col h-full relative"
     >
       {/* Featured / Verified Badge */}
       {ad.isFeatured && (
-        <div className="absolute top-3 left-3 z-10 bg-slate-900/90 backdrop-blur-md text-white text-[10px] font-semibold px-2.5 py-1 rounded-md flex items-center gap-1.5 shadow-sm border border-white/10">
+        <div className="absolute top-2 left-2 sm:top-3 sm:left-3 z-10 bg-slate-900/90 backdrop-blur-md text-white text-[9px] sm:text-[10px] font-semibold px-2 py-0.5 sm:px-2.5 sm:py-1 rounded-md flex items-center gap-1 sm:gap-1.5 shadow-sm border border-white/10">
           <CheckCircle2 className="w-3 h-3 text-amber-400" />
           <span>Featured</span>
         </div>
@@ -113,7 +113,7 @@ export const AdCard: React.FC<AdCardProps> = ({
           type="button"
           onClick={handleLike}
           aria-label="Save to Wishlist"
-          className="absolute top-3 right-3 z-10 w-8 h-8 rounded-full bg-white/90 backdrop-blur-md flex items-center justify-center text-slate-600 hover:text-red-500 hover:bg-white shadow-xs border border-white/40 active:scale-90 hover:scale-105 transition-all duration-150 cursor-pointer"
+          className="absolute top-2 right-2 sm:top-3 sm:right-3 z-10 w-7 h-7 sm:w-8 sm:h-8 rounded-full bg-white/90 backdrop-blur-md flex items-center justify-center text-slate-600 hover:text-red-500 hover:bg-white shadow-xs border border-white/40 active:scale-90 hover:scale-105 transition-all duration-150 cursor-pointer"
         >
           <Heart
             size={16}
@@ -128,27 +128,27 @@ export const AdCard: React.FC<AdCardProps> = ({
       <div className="p-2.5 sm:p-4 flex flex-col flex-1 justify-between gap-2 sm:gap-3">
         <div>
           {/* Price & Negotiation */}
-          <div className="flex items-baseline justify-between gap-2">
-            <span className="text-base sm:text-xl font-bold text-slate-900 tracking-tight tabular-nums font-heading">
+          <div className="flex flex-wrap items-baseline justify-between gap-1 sm:gap-2">
+            <span className="text-sm sm:text-xl font-bold text-slate-900 tracking-tight tabular-nums font-heading">
               {formatCurrency(ad.price)}
             </span>
             {ad.isNegotiable && (
-              <span className="text-[10px] font-semibold text-emerald-700 bg-emerald-50 border border-emerald-200/60 px-2 py-0.5 rounded-full uppercase tracking-wider">
+              <span className="text-[9px] sm:text-[10px] font-semibold text-emerald-700 bg-emerald-50 border border-emerald-200/60 px-1.5 sm:px-2 py-0.5 rounded-full uppercase tracking-wider shrink-0">
                 Negotiable
               </span>
             )}
           </div>
 
           {/* Title */}
-          <h3 className="text-sm font-medium text-slate-800 line-clamp-2 mt-1.5 leading-snug group-hover:text-[#002F34] transition-colors font-body">
+          <h3 className="text-xs sm:text-sm font-medium text-slate-800 line-clamp-2 mt-1 sm:mt-1.5 leading-snug group-hover:text-[#002F34] transition-colors font-body">
             {ad.title}
           </h3>
         </div>
 
         {/* Footer: Location & Time */}
-        <div className="pt-2.5 border-t border-slate-100 flex items-center justify-between text-[11px] text-slate-500 font-body">
-          <div className="flex items-center gap-1.5 truncate max-w-[65%]">
-            <MapPin size={13} className="shrink-0 text-slate-400" />
+        <div className="pt-2 sm:pt-2.5 border-t border-slate-100 flex items-center justify-between gap-1.5 text-[10px] sm:text-[11px] text-slate-500 font-body">
+          <div className="flex items-center gap-1 sm:gap-1.5 truncate min-w-0 max-w-[60%] sm:max-w-[65%]">
+            <MapPin size={12} className="shrink-0 text-slate-400" />
             <span className="truncate">{locationText}</span>
           </div>
           <span className="shrink-0 text-slate-400">{formatRelativeTime(ad.createdAt)}</span>

@@ -20,7 +20,7 @@ import { NotificationModal } from '../NotificationModal';
 
 export const AppLayout: React.FC = () => {
   useChatNotificationListener();
-  usePushNotifications();
+  usePushNotifications({ listenForeground: true });
   useNotificationSSE();
   const navigate = useNavigate();
   const location = useLocation();

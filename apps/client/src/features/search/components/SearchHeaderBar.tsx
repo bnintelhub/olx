@@ -38,8 +38,17 @@ export const SearchHeaderBar: React.FC<SearchHeaderBarProps> = ({
 
   return (
     <div className="bg-white border-b border-[#E5EAED] sticky top-0 z-30 shadow-xs transition-colors duration-200">
-      <div className="mx-auto max-w-[1500px] px-4 sm:px-6 lg:px-8 py-2.5">
-        <div className="flex items-center gap-3 sm:gap-6">
+      <div className="mx-auto max-w-[1500px] px-3 sm:px-6 lg:px-8 py-2 sm:py-2.5">
+        <div className="flex items-center gap-2 sm:gap-6">
+          <button
+            type="button"
+            onClick={() => navigate('/')}
+            aria-label="Back to home"
+            className="sm:hidden p-2 rounded-lg border border-[#E5EAED] text-[#002f34] hover:bg-gray-50 active:scale-95 transition cursor-pointer shrink-0"
+          >
+            <ArrowLeft className="w-4 h-4" />
+          </button>
+
           {/* Left: Home / Category breadcrumb */}
           <div className="hidden sm:flex items-center gap-2 text-sm min-w-0 shrink-0 max-w-[260px] md:max-w-xs">
             <button
@@ -63,7 +72,7 @@ export const SearchHeaderBar: React.FC<SearchHeaderBarProps> = ({
                   : 'border-[#003F46] hover:border-[#002f34]'
               }`}
             >
-              <div className="pl-3.5 pr-1 text-[#667784] shrink-0">
+              <div className="pl-2.5 sm:pl-3.5 pr-1 text-[#667784] shrink-0">
                 <Search size={18} />
               </div>
               <input
@@ -91,7 +100,7 @@ export const SearchHeaderBar: React.FC<SearchHeaderBarProps> = ({
               )}
               <button
                 type="submit"
-                className="flex items-center justify-center bg-[#002f34] hover:bg-[#00343A] px-5 py-2.5 text-white transition active:scale-95 cursor-pointer shrink-0"
+                className="flex items-center justify-center bg-[#002f34] hover:bg-[#00343A] px-3.5 sm:px-5 py-2.5 text-white transition active:scale-95 cursor-pointer shrink-0"
                 title="Search BLX Orbit"
               >
                 <Search size={18} />

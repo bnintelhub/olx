@@ -4,6 +4,7 @@ import { ArrowRight } from 'lucide-react';
 import { useCategoriesTreeQuery } from '../hook/useCategoriesQuery';
 import { Category } from '@/types';
 import { AllCategoriesModal } from './AllCategoriesModal';
+import { resolveCategoryImageUrl } from '@/lib/utils';
 
 // Compute real total ads count from parent and its subcategories
 function calculateTotalAds(category: Category): number {
@@ -24,19 +25,10 @@ function formatAdCount(count: number): string {
   return `${count} ads`;
 }
 
-// Resolve real image URL directly from server response (strictly no external or dummy fallback)
-function getServerImageUrl(category: Category): string | null {
-  return (
-    category.image?.url ||
-    (category.iconUrl && (category.iconUrl.startsWith('http') || category.iconUrl.startsWith('/'))
-      ? category.iconUrl
-      : null)
-  );
-}
-
 export const CategoryGrid: React.FC = () => {
   const navigate = useNavigate();
   const [isAllCategoriesModalOpen, setIsAllCategoriesModalOpen] = useState(false);
+  const [failedImages, setFailedImages] = useState<Record<string, boolean>>({});
   const { data: rawCategories = [], isLoading } = useCategoriesTreeQuery();
 
   // Extract only real parent categories from database (where parentId is null or undefined)
@@ -56,7 +48,7 @@ export const CategoryGrid: React.FC = () => {
 
   if (isLoading) {
     return (
-      <section className="mx-auto max-w-[1500px] px-4 sm:px-6 lg:px-8 pt-8">
+      <section className="hidden md:block mx-auto max-w-[1500px] px-4 sm:px-6 lg:px-8 pt-8">
         <div className="h-6 bg-slate-200 rounded w-48 mb-4 animate-pulse" />
         <div className="flex sm:grid sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6 gap-3 overflow-x-auto no-scrollbar pb-1">
           {Array.from({ length: 6 }).map((_, i) => (
@@ -72,7 +64,7 @@ export const CategoryGrid: React.FC = () => {
   }
 
   return (
-    <section id="browse-categories-section" className="mx-auto max-w-[1500px] px-4 sm:px-6 lg:px-8 pt-8 pb-4">
+    <section id="browse-categories-section" className="hidden md:block mx-auto max-w-[1500px] px-4 sm:px-6 lg:px-8 pt-8 pb-4">
       {/* Header */}
       <div className="flex items-center justify-between gap-3 mb-4">
         <div>
@@ -98,7 +90,8 @@ export const CategoryGrid: React.FC = () => {
       <div className="flex gap-3 overflow-x-auto no-scrollbar pb-2 snap-x snap-mandatory sm:grid sm:grid-cols-3 sm:overflow-visible sm:pb-0 md:grid-cols-4 lg:grid-cols-6 sm:gap-4">
         {visibleCategories.map((cat) => {
           const totalRealAds = calculateTotalAds(cat);
-          const imgUrl = getServerImageUrl(cat);
+          const imgUrl = resolveCategoryImageUrl(cat);
+          const showImage = Boolean(imgUrl && !failedImages[cat.id]);
 
           return (
             <div
@@ -108,11 +101,12 @@ export const CategoryGrid: React.FC = () => {
             >
               {/* Category Image - Compact to fit screen without scrolling */}
               <div className="w-full h-16 sm:h-20 flex items-center justify-center p-1.5 rounded-xl bg-slate-50/70 group-hover:bg-slate-100/60 transition-colors overflow-hidden">
-                {imgUrl ? (
+                {showImage ? (
                   <img
-                    src={imgUrl}
+                    src={imgUrl!}
                     alt={cat.name}
                     loading="lazy"
+                    onError={() => setFailedImages((prev) => ({ ...prev, [cat.id]: true }))}
                     className="max-h-12 sm:max-h-16 max-w-full object-contain rounded-lg group-hover:scale-105 transition-transform duration-300 drop-shadow-xs"
                   />
                 ) : (

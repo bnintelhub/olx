@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { ChevronDown, LayoutGrid } from 'lucide-react';
+import { resolveCategoryImageUrl } from '@/lib/utils';
 import { useCategoriesTreeQuery } from '../hook/useCategoriesQuery';
 
 export const CategoriesRibbon: React.FC = () => {
@@ -8,6 +9,7 @@ export const CategoriesRibbon: React.FC = () => {
   const [searchParams] = useSearchParams();
   const currentCategory = searchParams.get('category') || '';
   const [isDropdownOpen, setIsDropdownOpen] = useState(false);
+  const [failedImages, setFailedImages] = useState<Record<string, boolean>>({});
   const dropdownRef = useRef<HTMLDivElement>(null);
 
   const { data: categories = [] } = useCategoriesTreeQuery();
@@ -78,7 +80,7 @@ export const CategoriesRibbon: React.FC = () => {
               />
 
               {/* High z-index dropdown */}
-              <div className="absolute left-0 top-full mt-2 w-[calc(100vw-24px)] sm:w-96 rounded-xl border border-slate-200 bg-white p-2.5 shadow-xl z-[60] text-slate-800">
+              <div className="absolute left-0 top-full mt-2 w-[calc(100vw-32px)] max-w-[384px] sm:w-96 rounded-xl border border-slate-200 bg-white p-2.5 shadow-xl z-[60] text-slate-800">
                 <button
                   type="button"
                   onClick={() => handleSelectCategory('')}
@@ -93,24 +95,29 @@ export const CategoriesRibbon: React.FC = () => {
 
                 <div className="my-1.5 border-t border-slate-100" />
 
-                <div className="max-h-96 overflow-y-auto space-y-1 pr-1">
+                <div className="max-h-[65vh] sm:max-h-96 overflow-y-auto space-y-1 pr-1">
                   {categories.map((cat) => {
                     const subList = cat.subcategories || (cat as any).children || [];
-                    const imgUrl =
-                      cat.image?.url ||
-                      (cat.iconUrl && (cat.iconUrl.startsWith('http') || cat.iconUrl.startsWith('/')) ? cat.iconUrl : null);
+                    const catKey = cat.id || cat.slug;
+                    const imgUrl = resolveCategoryImageUrl(cat);
+                    const hasImage = Boolean(imgUrl && !failedImages[catKey]);
 
                     return (
                       <button
-                        key={cat.id || cat.slug}
+                        key={catKey}
                         type="button"
                         onClick={() => handleSelectCategory(cat.slug)}
                         className="w-full text-left px-3 py-2 text-xs font-semibold text-[#002f34] hover:bg-[#F5F7F8] hover:text-[#008581] rounded-xl transition flex items-center justify-between group cursor-pointer"
                       >
                         <div className="flex items-center gap-3 min-w-0">
                           <div className="h-7 w-7 rounded-lg bg-[#EBF1F3] border border-[#D8DFE2] overflow-hidden flex items-center justify-center shrink-0">
-                            {imgUrl ? (
-                              <img src={imgUrl} alt={cat.name} className="h-full w-full object-cover" />
+                            {hasImage ? (
+                              <img
+                                src={imgUrl!}
+                                alt={cat.name}
+                                className="h-full w-full object-cover"
+                                onError={() => setFailedImages((prev) => ({ ...prev, [catKey]: true }))}
+                              />
                             ) : (
                               <span className="text-[10px] font-bold text-[#002f34] uppercase">
                                 {cat.name.slice(0, 2)}

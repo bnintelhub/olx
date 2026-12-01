@@ -51,15 +51,50 @@ export function formatPostingDate(dateString?: string): string {
   return `${day}-${month}-${year}`;
 }
 
-// Normalize local-only media origins so images work across localhost, tunnels, and production domains
+// Normalize local-only or tunnel media origins so images work across localhost, tunnels, and production domains
 export function formatMediaUrl(url?: string | null): string {
   if (!url) return '';
-  const trimmed = url
-    .trim()
-    .replace(/^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?(\/(?:media|uploads|olx-media)\/.*)$/i, '$3');
-  if (trimmed.startsWith('/') || /^https?:\/\//i.test(trimmed) || trimmed.startsWith('blob:') || trimmed.startsWith('data:')) {
-    return trimmed;
+  let clean = url.trim();
+  if (clean.startsWith('blob:') || clean.startsWith('data:')) {
+    return clean;
   }
-  return `/media/${trimmed}`;
+
+  clean = clean.replace(
+    /^https?:\/\/(?:localhost|127\.0\.0\.1|0\.0\.0\.0|server|backend|[^/]+\.trycloudflare\.com)(?::\d+)?(\/(?:media|uploads|olx-media)\/.*)$/i,
+    '$1'
+  );
+
+  if (/^\/olx-media\//i.test(clean)) {
+    clean = clean.replace(/^\/olx-media\//i, '/media/');
+  }
+
+  if (clean.startsWith('/') || /^https?:\/\//i.test(clean)) {
+    return clean;
+  }
+  return `/media/${clean.replace(/^[/\\]+/, '')}`;
+}
+
+// Resolve category image or legacy icon URL and normalize origin for tunnels/local dev
+export function resolveCategoryImageUrl(
+  category?: { image?: { url?: string | null } | null; iconUrl?: string | null } | null
+): string | null {
+  if (!category) return null;
+  if (category.image?.url) {
+    const formatted = formatMediaUrl(category.image.url);
+    return formatted || null;
+  }
+  if (category.iconUrl) {
+    const raw = category.iconUrl.trim();
+    const looksLikeMedia =
+      /^https?:\/\//i.test(raw) ||
+      /^\/?(media|uploads|olx-media)\//i.test(raw) ||
+      /[/?#]/.test(raw) ||
+      /\.(avif|bmp|gif|jpe?g|png|svg|webp)$/i.test(raw);
+    if (looksLikeMedia) {
+      const formatted = formatMediaUrl(raw);
+      return formatted || null;
+    }
+  }
+  return null;
 }
 

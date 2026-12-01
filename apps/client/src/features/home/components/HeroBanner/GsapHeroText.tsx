@@ -203,7 +203,7 @@ export const GsapHeroText: React.FC<GsapHeroTextProps> = ({
   return (
     <div ref={containerRef} className="flex flex-col justify-center text-left w-full select-none min-w-0">
       {/* Badges Row: Clean mint-tinted pills matching green/white marketplace theme */}
-      <div className="flex flex-wrap items-center gap-2 mb-3 sm:mb-4">
+      <div className="flex flex-wrap items-center gap-1.5 sm:gap-2 mb-2.5 sm:mb-4">
         <span className="inline-flex items-center gap-1.5 rounded-full bg-[#F1FAF4] border border-[#C6E6D2] text-[#053B24] px-3 py-1 text-[11px] sm:text-xs font-semibold shadow-2xs">
           <Star size={12} className="fill-[#007F3E] text-[#007F3E]" />
           <span>Featured Promotion</span>
@@ -230,13 +230,13 @@ export const GsapHeroText: React.FC<GsapHeroTextProps> = ({
           title={title || undefined}
           className="w-full min-w-0 flex flex-col items-start gap-1.5"
         >
-          <span className="block max-w-full truncate text-2xl sm:text-4xl lg:text-[52px] font-black tracking-tight leading-[1.08] text-[#053B24]">
+          <span className="block max-w-full truncate text-xl sm:text-4xl lg:text-[52px] font-black tracking-tight leading-[1.08] text-[#053B24]">
             {displayedLine1 || (!displayedLine2 ? line1 : '')}
           </span>
 
           {line2 && (
             <span className="relative inline-block max-w-full">
-              <span className="block max-w-full truncate rounded-xl sm:rounded-2xl bg-[#007F3E] px-3 py-1 sm:px-5 sm:py-1.5 text-xl sm:text-3xl lg:text-[42px] font-black tracking-tight leading-tight text-white shadow-sm">
+              <span className="block max-w-full truncate rounded-xl sm:rounded-2xl bg-[#007F3E] px-2.5 py-0.5 sm:px-5 sm:py-1.5 text-lg sm:text-3xl lg:text-[42px] font-black tracking-tight leading-tight text-white shadow-sm">
                 {displayedLine2 || line2}
               </span>
               <svg
@@ -256,7 +256,7 @@ export const GsapHeroText: React.FC<GsapHeroTextProps> = ({
 
       {/* Subtitle with optional discount highlight badge */}
       {subtitle && (
-        <p className="mt-3 sm:mt-4 text-sm sm:text-base lg:text-[17px] text-[#1D3B2C] font-medium leading-relaxed max-w-xl line-clamp-2 overflow-hidden text-ellipsis">
+        <p className="mt-2.5 sm:mt-4 text-xs sm:text-base lg:text-[17px] text-[#1D3B2C] font-medium leading-relaxed max-w-xl line-clamp-2 overflow-hidden text-ellipsis">
           {subtitle.split(/(\b\d+%\s*OFF\b)/gi).map((part, idx) =>
             /^\d+%\s*OFF$/i.test(part) ? (
               <span
@@ -273,14 +273,14 @@ export const GsapHeroText: React.FC<GsapHeroTextProps> = ({
       )}
 
       {/* CTA Action Buttons */}
-      <div className="mt-5 sm:mt-7 flex flex-wrap items-center gap-4 sm:gap-5">
+      <div className="mt-4 sm:mt-7 flex flex-wrap items-center gap-3 sm:gap-5">
         <button
           type="button"
           onClick={(e) => {
             e.stopPropagation();
             onBannerClick();
           }}
-          className="inline-flex items-center gap-2.5 rounded-full bg-[#053B24] hover:bg-[#075232] active:bg-[#032919] px-7 py-3 text-sm font-bold text-white shadow-md shadow-emerald-950/15 transition-all hover:scale-[1.02] active:scale-95 cursor-pointer"
+          className="inline-flex items-center gap-2 sm:gap-2.5 rounded-full bg-[#053B24] hover:bg-[#075232] active:bg-[#032919] px-5 py-2.5 sm:px-7 sm:py-3 text-xs sm:text-sm font-bold text-white shadow-md shadow-emerald-950/15 transition-all hover:scale-[1.02] active:scale-95 cursor-pointer"
         >
           <span>{ctaText || 'Shop Now'}</span>
           <ArrowRight size={16} strokeWidth={2.5} />

@@ -21,6 +21,9 @@ export interface ConversationItem {
   };
   lastMessageText: string;
   lastMessageAt: string;
+  lastActivityAt?: string;
+  isPinned?: boolean;
+  pinnedAt?: string | null;
   unreadCount: number;
   isBlocked?: boolean;
 }

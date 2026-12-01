@@ -45,9 +45,9 @@ export const HomePage: React.FC<HomePageProps> = ({ onOpenPostAd }) => {
       <CategoryGrid />
 
       {/* Fresh Recommendations Section */}
-      <section className="mx-auto max-w-[1500px] px-4 sm:px-6 lg:px-8 pt-12">
-        <div className="mb-6 pb-3 border-b border-slate-200/60">
-          <h2 className="text-xl font-bold tracking-tight text-slate-900 font-heading">
+      <section className="mx-auto max-w-[1500px] px-3 sm:px-6 lg:px-8 pt-6 md:pt-10 lg:pt-12">
+        <div className="mb-4 sm:mb-6 pb-2.5 sm:pb-3 border-b border-slate-200/60">
+          <h2 className="text-lg sm:text-xl font-bold tracking-tight text-slate-900 font-heading">
             Fresh recommendations
           </h2>
           <p className="text-xs text-slate-500 mt-1 font-body">

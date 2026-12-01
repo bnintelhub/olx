@@ -296,7 +296,7 @@ export const SearchPage: React.FC = () => {
         onSearchSubmit={handleSearchSubmit}
       />
 
-      <div className="mx-auto max-w-[1500px] px-4 sm:px-6 lg:px-8 pt-6">
+      <div className="mx-auto max-w-[1500px] px-3 sm:px-6 lg:px-8 pt-4 sm:pt-6">
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
           {/* Desktop Filter Sidebar (3 cols) */}
           <div className="hidden lg:block lg:col-span-3">
@@ -332,7 +332,7 @@ export const SearchPage: React.FC = () => {
           {/* Results Column (9 cols) */}
           <div className="lg:col-span-9 space-y-4">
             {/* Top Toolbar */}
-            <div className="bg-white p-4 rounded-2xl border border-[#E5EAED] shadow-xs flex flex-wrap items-center justify-between gap-3">
+            <div className="bg-white p-3 sm:p-4 rounded-2xl border border-[#E5EAED] shadow-xs flex flex-wrap items-center justify-between gap-2.5 sm:gap-3">
               <div>
                 <h1 className="text-base sm:text-lg font-extrabold text-[#002f34]">
                   {activeCategory
@@ -387,7 +387,7 @@ export const SearchPage: React.FC = () => {
 
             {/* Listings Grid */}
             {isLoading ? (
-              <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-5">
+              <div className="grid grid-cols-2 sm:grid-cols-2 md:grid-cols-3 gap-2.5 sm:gap-4 lg:gap-5">
                 {Array.from({ length: 6 }).map((_, i) => (
                   <div
                     key={i}
@@ -419,7 +419,7 @@ export const SearchPage: React.FC = () => {
               </div>
             ) : (
               <>
-                <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-5">
+                <div className="grid grid-cols-2 sm:grid-cols-2 md:grid-cols-3 gap-2.5 sm:gap-4 lg:gap-5">
                   {ads.map((item: any) => (
                     <AdCard key={item.id} ad={item} />
                   ))}

@@ -3,6 +3,7 @@ import { useNavigate } from 'react-router-dom';
 import { X, Search, ChevronRight, Layers, ArrowRight } from 'lucide-react';
 import { Category } from '@/types';
 import { useGsapModal } from '@/lib/gsapModalAnimation';
+import { resolveCategoryImageUrl } from '@/lib/utils';
 
 interface AllCategoriesModalProps {
   isOpen: boolean;
@@ -27,14 +28,6 @@ function formatAdCount(count: number): string {
   return `${count} ads`;
 }
 
-function getServerImageUrl(category: Category): string | null {
-  return (
-    category.image?.url ||
-    (category.iconUrl && (category.iconUrl.startsWith('http') || category.iconUrl.startsWith('/'))
-      ? category.iconUrl
-      : null)
-  );
-}
 
 export const AllCategoriesModal: React.FC<AllCategoriesModalProps> = ({
   isOpen,
@@ -43,6 +36,7 @@ export const AllCategoriesModal: React.FC<AllCategoriesModalProps> = ({
 }) => {
   const navigate = useNavigate();
   const [searchQuery, setSearchQuery] = useState('');
+  const [failedImages, setFailedImages] = useState<Record<string, boolean>>({});
   const { overlayRef, contentRef, requestClose } = useGsapModal(isOpen, onClose);
 
   // Lock body scroll when open
@@ -163,9 +157,10 @@ export const AllCategoriesModal: React.FC<AllCategoriesModalProps> = ({
           ) : (
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
               {filteredCategories.map((cat) => {
-                const imgUrl = getServerImageUrl(cat);
+                const imgUrl = resolveCategoryImageUrl(cat);
                 const subList = cat.subcategories || cat.children || [];
                 const totalAds = calculateTotalAds(cat);
+                const hasImage = Boolean(imgUrl && !failedImages[cat.id]);
 
                 return (
                   <div
@@ -178,9 +173,14 @@ export const AllCategoriesModal: React.FC<AllCategoriesModalProps> = ({
                       className="flex items-center justify-between gap-3 cursor-pointer group pb-2.5 border-b border-slate-100"
                     >
                       <div className="flex items-center gap-3 min-w-0">
-                        {imgUrl ? (
+                        {hasImage ? (
                           <div className="w-10 h-10 rounded-xl bg-slate-50 border border-slate-200/60 p-1 flex items-center justify-center shrink-0">
-                            <img src={imgUrl} alt={cat.name} className="max-h-full max-w-full object-contain" />
+                            <img
+                              src={imgUrl!}
+                              alt={cat.name}
+                              className="max-h-full max-w-full object-contain"
+                              onError={() => setFailedImages((prev) => ({ ...prev, [cat.id]: true }))}
+                            />
                           </div>
                         ) : (
                           <div className="w-10 h-10 rounded-xl bg-slate-100 text-slate-500 flex items-center justify-center font-bold text-xs shrink-0">

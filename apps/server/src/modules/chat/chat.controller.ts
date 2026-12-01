@@ -13,24 +13,21 @@ export class ChatController {
   static async startConversation(request: FastifyRequest, reply: FastifyReply) {
     const { adId, initialMessage, clientMessageId } = startConversationSchema.parse(request.body);
     const userId = request.user!.id || (request.user as any)!.userId;
-    const result = await ChatService.startConversation(userId, adId, initialMessage, clientMessageId);
-    if (result.lastMessageText) {
+    const { createdMessage, ...summary } = await ChatService.startConversation(
+      userId,
+      adId,
+      initialMessage,
+      clientMessageId
+    );
+    if (createdMessage) {
       broadcastChatMessage(
-        result.id,
-        {
-          id: result.id,
-          conversationId: result.id,
-          senderId: userId,
-          receiverId: result.otherParty.id,
-          content: result.lastMessageText,
-          status: 'SENT',
-          createdAt: new Date().toISOString(),
-        },
+        summary.id,
+        createdMessage,
         userId,
-        result.otherParty.id
+        summary.otherParty.id
       );
     }
-    return reply.status(200).send({ success: true, data: result });
+    return reply.status(200).send({ success: true, data: summary });
   }
 
   static async getConversations(request: FastifyRequest, reply: FastifyReply) {

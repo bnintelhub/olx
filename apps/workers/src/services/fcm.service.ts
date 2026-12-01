@@ -135,6 +135,7 @@ class FcmService {
         messageText: payload.messageText,
         messageId: payload.messageId || '',
         clickUrl,
+        click_action: clickUrl,
       },
       webpush: {
         headers: {
@@ -149,6 +150,11 @@ class FcmService {
           icon: avatar,
           badge: '/icon-192.svg',
           tag: `chat-${payload.conversationId}`,
+          data: {
+            click_action: clickUrl,
+            clickUrl,
+            conversationId: payload.conversationId,
+          },
         },
       },
     };

@@ -1,6 +1,7 @@
 import React, { useMemo } from 'react';
 import { Search, ChevronRight, ArrowLeft, Layers, Check, X, FolderTree } from 'lucide-react';
 import { Category } from '@/types';
+import { resolveCategoryImageUrl } from '@/lib/utils';
 
 interface SellCategoryStepProps {
   categoriesTree: Category[];
@@ -14,22 +15,7 @@ interface SellCategoryStepProps {
 }
 
 function resolveCategoryPhoto(cat: Category, parent?: Category | null): string | null {
-  // 1. Direct category image
-  const direct =
-    cat.image?.url ||
-    (cat.iconUrl && (cat.iconUrl.startsWith('http') || cat.iconUrl.startsWith('/')) ? cat.iconUrl : null);
-
-  if (direct) return direct;
-
-  // 2. Inherit parent category image if available
-  if (parent) {
-    const parentDirect =
-      parent.image?.url ||
-      (parent.iconUrl && (parent.iconUrl.startsWith('http') || parent.iconUrl.startsWith('/')) ? parent.iconUrl : null);
-    if (parentDirect) return parentDirect;
-  }
-
-  return null;
+  return resolveCategoryImageUrl(cat) || resolveCategoryImageUrl(parent);
 }
 
 export const SellCategoryStep: React.FC<SellCategoryStepProps> = ({

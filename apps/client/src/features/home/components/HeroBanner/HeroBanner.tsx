@@ -2,7 +2,59 @@ import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { ChevronLeft, ChevronRight, ArrowRight } from 'lucide-react';
 import { motion, AnimatePresence } from 'framer-motion';
+import { formatMediaUrl } from '@/lib/utils';
 import { useAuthStore } from '@/features/auth/stores/useAuthStore';
+
+interface HeroBannerMediaProps {
+  isVideo: boolean;
+  desktopMedia: string;
+  mobileMedia: string;
+  title?: string | null;
+}
+
+const HeroBannerMedia: React.FC<HeroBannerMediaProps> = ({
+  isVideo,
+  desktopMedia,
+  mobileMedia,
+  title,
+}) => {
+  const [failedKey, setFailedKey] = useState<string | null>(null);
+  const mediaKey = `${isVideo ? 'v' : 'i'}:${desktopMedia}:${mobileMedia}`;
+  const primaryUrl = isVideo ? mobileMedia || desktopMedia : desktopMedia || mobileMedia;
+
+  if (!primaryUrl || failedKey === mediaKey) {
+    return null;
+  }
+
+  return (
+    <div className="absolute inset-0 z-0 overflow-hidden pointer-events-none">
+      {isVideo ? (
+        <video
+          src={primaryUrl}
+          autoPlay
+          loop
+          muted
+          playsInline
+          onError={() => setFailedKey(mediaKey)}
+          className="w-full h-full object-cover object-center sm:object-right transition-transform duration-700"
+        />
+      ) : (
+        <picture>
+          {mobileMedia && <source media="(max-width: 639px)" srcSet={mobileMedia} />}
+          <img
+            src={desktopMedia || mobileMedia}
+            alt={title || 'Marketplace Promotion'}
+            onError={() => setFailedKey(mediaKey)}
+            className="w-full h-full object-cover object-center sm:object-right transition-transform duration-700"
+          />
+        </picture>
+      )}
+      {/* Clean white-to-transparent gradient on left for crisp green/dark text contrast */}
+      <div className="absolute inset-0 bg-gradient-to-r from-[#F7FBF8] via-[#F7FBF8]/92 to-transparent sm:w-[70%] lg:w-[62%]" />
+      <div className="absolute inset-0 bg-gradient-to-t from-[#F7FBF8]/90 via-[#F7FBF8]/45 to-transparent sm:hidden" />
+    </div>
+  );
+};
 import {
   useBannersQuery,
   recordBannerImpression,
@@ -107,10 +159,12 @@ export const HeroBanner: React.FC<HeroBannerProps> = ({ onOpenPostAd }) => {
   };
 
   const isVideo = currentPromo.mediaType === 'VIDEO';
-  const promoMediaUrl = currentPromo.desktopMediaUrl || currentPromo.mobileMediaUrl;
+  const desktopMedia = formatMediaUrl(currentPromo.desktopMediaUrl);
+  const mobileMedia = formatMediaUrl(currentPromo.mobileMediaUrl);
+  const promoMediaUrl = desktopMedia || mobileMedia;
 
   return (
-    <section className="mx-auto max-w-[1500px] px-4 sm:px-6 lg:px-8 pt-4 pb-2">
+    <section className="mx-auto max-w-[1500px] px-3 sm:px-6 lg:px-8 pt-3 sm:pt-4 pb-2">
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 lg:gap-5 items-stretch">
         {/* Left Column: Hero Carousel Banner */}
         <div className="lg:col-span-8 xl:col-span-9 flex flex-col">
@@ -120,7 +174,7 @@ export const HeroBanner: React.FC<HeroBannerProps> = ({ onOpenPostAd }) => {
             onMouseMove={handleMouseMove}
             onMouseEnter={handleMouseEnter}
             onMouseLeave={handleMouseLeave}
-            className={`relative overflow-hidden rounded-2xl sm:rounded-3xl bg-[#F4FAF6] text-[#053B24] border border-emerald-200/80 shadow-sm min-h-[300px] sm:min-h-[370px] lg:h-[440px] flex items-center ${
+            className={`relative overflow-hidden rounded-2xl sm:rounded-3xl bg-[#F4FAF6] text-[#053B24] border border-emerald-200/80 shadow-sm min-h-[250px] sm:min-h-[360px] lg:h-[440px] flex items-center ${
               currentPromo.targetUrl ? 'cursor-pointer' : ''
             }`}
           >
@@ -130,27 +184,12 @@ export const HeroBanner: React.FC<HeroBannerProps> = ({ onOpenPostAd }) => {
             left readability fade (no muddy dark/black blur).
             ======================================================== */}
         {promoMediaUrl ? (
-          <div className="absolute inset-0 z-0 overflow-hidden pointer-events-none">
-            {isVideo ? (
-              <video
-                src={promoMediaUrl}
-                autoPlay
-                loop
-                muted
-                playsInline
-                className="w-full h-full object-cover object-center sm:object-right transition-transform duration-700"
-              />
-            ) : (
-              <img
-                src={promoMediaUrl}
-                alt={currentPromo.title || 'Marketplace Promotion'}
-                className="w-full h-full object-cover object-center sm:object-right transition-transform duration-700"
-              />
-            )}
-            {/* Clean white-to-transparent gradient on left for crisp green/dark text contrast */}
-            <div className="absolute inset-0 bg-gradient-to-r from-[#F7FBF8] via-[#F7FBF8]/92 to-transparent sm:w-[70%] lg:w-[62%]" />
-            <div className="absolute inset-0 bg-gradient-to-t from-[#F7FBF8]/90 via-[#F7FBF8]/45 to-transparent sm:hidden" />
-          </div>
+          <HeroBannerMedia
+            isVideo={isVideo}
+            desktopMedia={desktopMedia}
+            mobileMedia={mobileMedia}
+            title={currentPromo.title}
+          />
         ) : (
           <div className="absolute inset-0 z-0 overflow-hidden pointer-events-none bg-gradient-to-br from-[#F4FAF6] via-[#E8F6EE] to-[#D4EFE0]">
             <div className="absolute -right-16 -top-16 w-80 h-80 rounded-full bg-[#007F3E]/10" />
@@ -243,7 +282,7 @@ export const HeroBanner: React.FC<HeroBannerProps> = ({ onOpenPostAd }) => {
         </div>
 
         {/* Right Column: Quick Action Cards (Sell in 60s & BLX Verified) */}
-        <div className="lg:col-span-4 xl:col-span-3 grid grid-cols-1 sm:grid-cols-2 lg:flex lg:flex-col gap-4 justify-between h-auto lg:h-[440px]">
+        <div className="hidden md:grid md:grid-cols-2 lg:col-span-4 xl:col-span-3 lg:flex lg:flex-col gap-4 justify-between h-auto lg:h-[440px]">
           {/* Card 1: Sell in 60 seconds */}
           <div className="rounded-3xl bg-[#FAF8F5] border border-slate-200/90 p-6 shadow-xs flex flex-col justify-between flex-1 transition-all hover:shadow-md">
             <div>

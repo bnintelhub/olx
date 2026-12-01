@@ -1,37 +1,14 @@
-import React, { useState, useEffect, useRef } from 'react';
-import {
-  Send,
-  ShieldAlert,
-  Sparkles,
-  CheckCheck,
-  Check,
-  MessageCircle,
-  MoreVertical,
-  Shield,
-  Ban,
-  Trash2,
-  Paperclip,
-  Image as ImageIcon,
-  ExternalLink,
-} from 'lucide-react';
-import { ConversationItem } from './ChatConversationList';
-import { apiClient } from '@/lib/api-client';
-import { formatAttachmentUrl } from '../utils/chatMedia';
+import React, { useEffect, useState } from 'react';
+import { Ban, Image as ImageIcon, MessageCircle, MoreVertical, Shield, ShieldAlert, Sparkles } from 'lucide-react';
 import { formatMediaUrl } from '@/lib/utils';
+import { ConversationItem } from './ChatConversationList';
+import { ChatInputBar } from './ChatInputBar';
+import { ChatMessageRow } from './ChatMessageRow';
+import { ChatReportModal } from './ChatReportModal';
+import { useThreadAutoScroll } from '../hooks/useThreadAutoScroll';
+import type { MessageItem } from '../types/chat.types';
 
-export interface MessageItem {
-  id: string;
-  conversationId: string;
-  senderId: string;
-  type?: string;
-  content: string;
-  attachmentUrl?: string | null;
-  localPreviewUrl?: string;
-  clientMessageId?: string;
-  status: 'SENT' | 'DELIVERED' | 'READ';
-  createdAt: string;
-  isDeleted?: boolean;
-}
+export type { MessageItem };
 
 interface ChatMessageThreadProps {
   conversation: ConversationItem | null;
@@ -40,6 +17,9 @@ interface ChatMessageThreadProps {
   inputText: string;
   onInputChange: (val: string) => void;
   onSendMessage: (text?: string, attachmentUrl?: string, localPreviewUrl?: string) => void;
+  onSendImage?: (file: File, previewUrl: string, caption: string) => void;
+  onRetryMessage?: (messageId: string) => void;
+  onCancelUpload?: (messageId: string) => void;
   onDeleteMessage?: (messageId: string) => void;
   onBlockUser?: (userId: string) => void;
   onReportChat?: (reason: string, details?: string) => void;
@@ -52,108 +32,6 @@ interface ChatMessageThreadProps {
   isSending?: boolean;
 }
 
-interface ChatMessageRowProps {
-  msg: MessageItem;
-  isMine: boolean;
-  isLatest: boolean;
-  otherPartyName: string;
-  otherPartyRole: string;
-  isFailed: boolean;
-  onImageError: (id: string) => void;
-  onDeleteMessage?: (id: string) => void;
-}
-
-// Memoized individual message row
-const ChatMessageRow: React.FC<ChatMessageRowProps> = React.memo(({
-  msg,
-  isMine,
-  isLatest,
-  otherPartyName,
-  otherPartyRole,
-  isFailed,
-  onImageError,
-  onDeleteMessage,
-}) => {
-  const attachmentSrc = formatAttachmentUrl((msg as any).localPreviewUrl || msg.attachmentUrl);
-  const formattedTime = React.useMemo(() => {
-    try {
-      return new Date(msg.createdAt).toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' });
-    } catch {
-      return '';
-    }
-  }, [msg.createdAt]);
-
-  return (
-    <div className={`flex flex-col group ${isMine ? 'items-end' : 'items-start'}`}>
-      <div
-        className={`max-w-[78%] sm:max-w-md rounded-2xl px-3.5 py-2 text-xs shadow-xs relative ${
-          isMine
-            ? 'bg-[#002f34] text-white rounded-br-xs'
-            : 'bg-white text-gray-900 border border-gray-200 rounded-bl-xs'
-        }`}
-      >
-        {/* Sender badge on incoming messages */}
-        {!isMine && (
-          <span className="text-[10px] font-bold text-[#002f34] block mb-0.5">
-            {otherPartyName} ({otherPartyRole})
-          </span>
-        )}
-
-        {/* Image attachment */}
-        {(msg.attachmentUrl || (msg as any).localPreviewUrl) && !msg.isDeleted && (
-          isFailed ? (
-            <div className="mb-2 flex items-center gap-2 py-2 px-3 text-xs bg-black/10 rounded-lg text-gray-400">
-              <ImageIcon className="w-4 h-4 text-gray-400" />
-              <span>Attachment unavailable</span>
-            </div>
-          ) : (
-            <div className="mb-2 rounded-lg overflow-hidden border border-black/10 bg-black/5 inline-block max-w-full">
-              <img
-                src={attachmentSrc}
-                alt="Attachment"
-                className="max-h-72 max-w-full w-auto h-auto object-contain rounded-lg cursor-pointer hover:opacity-95 block"
-                onClick={() => window.open(attachmentSrc, '_blank')}
-                loading="eager"
-                onError={() => onImageError(msg.id)}
-              />
-            </div>
-          )
-        )}
-
-        <p className={`whitespace-pre-wrap leading-relaxed break-words ${msg.isDeleted ? 'italic text-gray-400' : ''}`}>
-          {msg.content}
-        </p>
-
-        <div className={`flex items-center justify-end gap-1 mt-1 text-[9px] ${isMine ? 'text-gray-300' : 'text-gray-400'}`}>
-          <span>{formattedTime}</span>
-          {isMine && !msg.isDeleted && (
-            msg.status === 'READ' ? (
-              <span title="Read"><CheckCheck className="w-3.5 h-3.5 text-[#53bdeb]" /></span>
-            ) : msg.status === 'DELIVERED' ? (
-              <span title="Delivered"><CheckCheck className="w-3.5 h-3.5 text-gray-300" /></span>
-            ) : (
-              <span title="Sent"><Check className="w-3.5 h-3.5 text-gray-400" /></span>
-            )
-          )}
-        </div>
-
-        {/* Soft delete icon for own messages */}
-        {isMine && !msg.isDeleted && onDeleteMessage && (
-          <button
-            type="button"
-            onClick={() => onDeleteMessage(msg.id)}
-            title="Delete message"
-            className="absolute -left-6 top-2 hidden group-hover:block text-gray-400 hover:text-rose-500 p-1"
-          >
-            <Trash2 className="w-3 h-3" />
-          </button>
-        )}
-      </div>
-    </div>
-  );
-});
-ChatMessageRow.displayName = 'ChatMessageRow';
-
 export const ChatMessageThread: React.FC<ChatMessageThreadProps> = React.memo(({
   conversation,
   currentUserId,
@@ -161,6 +39,9 @@ export const ChatMessageThread: React.FC<ChatMessageThreadProps> = React.memo(({
   inputText,
   onInputChange,
   onSendMessage,
+  onSendImage,
+  onRetryMessage,
+  onCancelUpload,
   onDeleteMessage,
   onBlockUser,
   onReportChat,
@@ -174,32 +55,19 @@ export const ChatMessageThread: React.FC<ChatMessageThreadProps> = React.memo(({
 }) => {
   const [showMenu, setShowMenu] = useState(false);
   const [showReportModal, setShowReportModal] = useState(false);
-  const [reportReason, setReportReason] = useState('SPAM_OR_FRAUD');
-  const [reportDetails, setReportDetails] = useState('');
-  const [selectedImage, setSelectedImage] = useState<File | null>(null);
-  const [imagePreviewUrl, setImagePreviewUrl] = useState<string | null>(null);
-  const [uploadingImage, setUploadingImage] = useState(false);
   const [clickedPrompts, setClickedPrompts] = useState<string[]>([]);
-  const [failedImages, setFailedImages] = useState<Record<string, boolean>>({});
-  const handleImageError = React.useCallback((msgId: string) => {
-    setFailedImages((prev) => ({ ...prev, [msgId]: true }));
-  }, []);
   const [headerImgError, setHeaderImgError] = useState(false);
 
   useEffect(() => {
     setHeaderImgError(false);
+    setShowMenu(false);
   }, [conversation?.id]);
 
-  const fileInputRef = useRef<HTMLInputElement | null>(null);
-  const textareaRef = useRef<HTMLTextAreaElement | null>(null);
-
-  React.useEffect(() => {
-    const el = textareaRef.current;
-    if (!el) return;
-    el.style.height = 'auto';
-    const nextHeight = Math.min(el.scrollHeight, 120);
-    el.style.height = `${Math.max(nextHeight, 36)}px`;
-  }, [inputText]);
+  const { containerRef, handleScroll, handleMediaLoaded } = useThreadAutoScroll({
+    conversationId: conversation?.id,
+    messages,
+    externalContainerRef: messagesContainerRef,
+  });
 
   if (!conversation) {
     return (
@@ -228,16 +96,6 @@ export const ChatMessageThread: React.FC<ChatMessageThreadProps> = React.memo(({
     if (isSending || conversation.isBlocked) return;
     setClickedPrompts((prev) => [...prev, prompt]);
     onSendMessage(prompt);
-    setTimeout(() => textareaRef.current?.focus(), 10);
-  };
-
-  const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
-    if (e.key === 'Enter' && !e.shiftKey) {
-      e.preventDefault();
-      if ((inputText.trim() || selectedImage) && !conversation.isBlocked && !isSending && !uploadingImage) {
-        handleSendWithImage();
-      }
-    }
   };
 
   const rawThumb =
@@ -247,62 +105,6 @@ export const ChatMessageThread: React.FC<ChatMessageThreadProps> = React.memo(({
     conversation.ad?.images?.[0]?.thumbnailUrl;
 
   const adThumb = rawThumb ? formatMediaUrl(rawThumb) : null;
-
-  const handleImageSelect = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    if (file.size > 5 * 1024 * 1024) {
-      alert('Image size exceeds 5MB limit');
-      return;
-    }
-    setSelectedImage(file);
-    setImagePreviewUrl(URL.createObjectURL(file));
-  };
-
-  const handleSendWithImage = async () => {
-    if (isSending || conversation.isBlocked) return;
-    const textToSend = inputText.trim();
-    if (selectedImage) {
-      setUploadingImage(true);
-      const localPreview = imagePreviewUrl;
-      try {
-        const formData = new FormData();
-        formData.append('file', selectedImage);
-        const uploadUrl = conversation?.id
-          ? `/uploads?resource=chats&resourceId=${encodeURIComponent(conversation.id)}`
-          : '/uploads?resource=chats';
-        const res = await apiClient.post(uploadUrl, formData);
-        const uploadedUrl =
-          res.data?.data?.[0]?.url ||
-          res.data?.data?.[0]?.displayUrl ||
-          res.data?.data?.[0]?.variants?.large ||
-          res.data?.url ||
-          res.data?.data?.url;
-        onSendMessage(textToSend, uploadedUrl, localPreview || undefined);
-        setSelectedImage(null);
-        setImagePreviewUrl(null);
-        onInputChange('');
-      } catch (err) {
-        console.error('Failed to upload image', err);
-        alert('Failed to upload image. Please try again.');
-      } finally {
-        setUploadingImage(false);
-      }
-    } else if (textToSend) {
-      onSendMessage(textToSend);
-      onInputChange('');
-    }
-    setTimeout(() => textareaRef.current?.focus(), 10);
-  };
-
-  const handleReportSubmit = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (onReportChat) {
-      onReportChat(reportReason, reportDetails);
-      setShowReportModal(false);
-      setReportDetails('');
-    }
-  };
 
   return (
     <div className="flex-1 h-full flex flex-col bg-white min-w-0 min-h-0 relative overflow-hidden">
@@ -342,7 +144,6 @@ export const ChatMessageThread: React.FC<ChatMessageThreadProps> = React.memo(({
           </div>
         </div>
 
-        {/* Header Action Menu */}
         <div className="relative flex items-center gap-1">
           <button
             type="button"
@@ -360,7 +161,7 @@ export const ChatMessageThread: React.FC<ChatMessageThreadProps> = React.memo(({
                   setShowMenu(false);
                   setShowReportModal(true);
                 }}
-                className="w-full text-left px-3.5 py-2 hover:bg-gray-50 flex items-center gap-2 text-gray-700 font-medium"
+                className="w-full text-left px-3.5 py-2 hover:bg-gray-50 flex items-center gap-2 text-gray-700 font-medium cursor-pointer"
               >
                 <Shield className="w-3.5 h-3.5 text-amber-600" />
                 <span>Report Chat</span>
@@ -373,7 +174,7 @@ export const ChatMessageThread: React.FC<ChatMessageThreadProps> = React.memo(({
                     if (conversation.otherParty?.id) onBlockUser?.(conversation.otherParty.id);
                   }
                 }}
-                className="w-full text-left px-3.5 py-2 hover:bg-gray-50 flex items-center gap-2 text-rose-600 font-medium"
+                className="w-full text-left px-3.5 py-2 hover:bg-gray-50 flex items-center gap-2 text-rose-600 font-medium cursor-pointer"
               >
                 <Ban className="w-3.5 h-3.5" />
                 <span>Block User</span>
@@ -391,7 +192,8 @@ export const ChatMessageThread: React.FC<ChatMessageThreadProps> = React.memo(({
 
       {/* Message Thread Scroll View */}
       <div
-        ref={messagesContainerRef}
+        ref={containerRef}
+        onScroll={handleScroll}
         className="flex-1 min-h-0 overflow-y-auto p-4 space-y-3 bg-[#f8f9fa] no-scrollbar overscroll-contain"
       >
         {hasMoreOlder && (
@@ -400,26 +202,36 @@ export const ChatMessageThread: React.FC<ChatMessageThreadProps> = React.memo(({
               type="button"
               onClick={onLoadOlder}
               disabled={loadingOlder}
-              className="text-xs font-semibold text-[#002f34] bg-white border border-gray-200 px-3 py-1 rounded-full hover:bg-gray-50 transition shadow-2xs"
+              className="text-xs font-semibold text-[#002f34] bg-white border border-gray-200 px-3 py-1 rounded-full hover:bg-gray-50 transition shadow-2xs cursor-pointer"
             >
               {loadingOlder ? 'Loading...' : 'Load older messages'}
             </button>
           </div>
         )}
 
-        {messages.map((msg, idx) => (
-          <ChatMessageRow
-            key={msg.id}
-            msg={msg}
-            isMine={msg.senderId === currentUserId}
-            isLatest={idx >= messages.length - 2}
-            otherPartyName={conversation.otherParty?.name || 'User'}
-            otherPartyRole={conversation.otherParty?.role || 'User'}
-            isFailed={Boolean(failedImages[msg.id])}
-            onImageError={handleImageError}
-            onDeleteMessage={onDeleteMessage}
-          />
-        ))}
+        {messages.length === 0 ? (
+          <div className="h-full flex flex-col items-center justify-center text-center px-6 py-10 text-gray-400">
+            <MessageCircle className="w-8 h-8 text-gray-300 mb-2" />
+            <p className="text-xs font-semibold text-gray-600">No messages yet</p>
+            <p className="text-[11px] text-gray-400 mt-1 max-w-xs">
+              Type your message below or tap a quick question to start chatting with {conversation.otherParty?.name || 'the seller'}.
+            </p>
+          </div>
+        ) : (
+          messages.map((msg) => (
+            <ChatMessageRow
+              key={msg.clientMessageId || msg.id}
+              msg={msg}
+              isMine={msg.senderId === currentUserId}
+              otherPartyName={conversation.otherParty?.name || 'User'}
+              otherPartyRole={conversation.otherParty?.role || 'User'}
+              onDeleteMessage={onDeleteMessage}
+              onRetryMessage={onRetryMessage}
+              onCancelUpload={onCancelUpload}
+              onImageLoaded={handleMediaLoaded}
+            />
+          ))
+        )}
 
         {isOtherTyping && (
           <div className="flex items-center gap-1.5 text-xs text-gray-400 italic py-1">
@@ -430,8 +242,6 @@ export const ChatMessageThread: React.FC<ChatMessageThreadProps> = React.memo(({
 
         <div ref={messagesEndRef} />
       </div>
-
-
 
       {/* Quick Prompts Strip */}
       {availablePrompts.length > 0 && (
@@ -451,112 +261,23 @@ export const ChatMessageThread: React.FC<ChatMessageThreadProps> = React.memo(({
         </div>
       )}
 
-      {/* Message input bar */}
-      <div className="p-2.5 sm:p-3 bg-[#f0f2f5] border-t border-gray-200 flex-shrink-0">
-        {imagePreviewUrl && (
-          <div className="mb-2 relative inline-block">
-            <img src={imagePreviewUrl} alt="Preview" className="w-16 h-16 object-cover rounded-xl border border-gray-300 shadow-sm" />
-            <button
-              type="button"
-              onClick={() => { setSelectedImage(null); setImagePreviewUrl(null); }}
-              className="absolute -top-1.5 -right-1.5 bg-gray-900/80 text-white rounded-full p-0.5 hover:bg-black"
-            >
-              <Trash2 className="w-3 h-3" />
-            </button>
-          </div>
-        )}
+      <ChatInputBar
+        inputText={inputText}
+        isBlocked={conversation.isBlocked}
+        isSending={isSending}
+        onInputChange={onInputChange}
+        onSendText={(text) => onSendMessage(text)}
+        onSendImage={onSendImage}
+      />
 
-        <form
-          onSubmit={(e) => {
-            e.preventDefault();
-            handleSendWithImage();
-          }}
-          className="flex items-end gap-2"
-        >
-          <input
-            type="file"
-            ref={fileInputRef}
-            onChange={handleImageSelect}
-            accept="image/jpeg,image/png,image/webp"
-            className="hidden"
-          />
-
-          <button
-            type="button"
-            onClick={() => fileInputRef.current?.click()}
-            title="Attach image"
-            disabled={conversation.isBlocked || uploadingImage}
-            className="p-2 text-gray-500 hover:text-[#002f34] hover:bg-gray-200 rounded-full transition cursor-pointer disabled:opacity-40 mb-0.5 shrink-0"
-          >
-            <ImageIcon className="w-5 h-5" />
-          </button>
-
-          <div className="flex-1 bg-white border border-gray-300 focus-within:border-[#002f34] focus-within:ring-1 focus-within:ring-[#002f34] rounded-2xl px-3.5 py-2 shadow-sm transition flex items-center min-h-[40px]">
-            <textarea
-              ref={textareaRef}
-              rows={1}
-              value={inputText}
-              onChange={(e) => onInputChange(e.target.value)}
-              onKeyDown={handleKeyDown}
-              spellCheck={true}
-              autoCorrect="on"
-              autoCapitalize="sentences"
-              autoComplete="on"
-              placeholder={conversation.isBlocked ? 'This conversation is blocked' : 'Type a message... (Shift + Enter for new line)'}
-              disabled={conversation.isBlocked || uploadingImage}
-              className="w-full text-xs text-gray-800 placeholder-gray-400 bg-transparent resize-none focus:outline-none max-h-28 overflow-y-auto leading-relaxed scrollbar-thin"
-            />
-          </div>
-
-          <button
-            type="submit"
-            disabled={(!inputText.trim() && !selectedImage) || conversation.isBlocked || uploadingImage}
-            className="p-2.5 bg-[#002f34] text-white hover:bg-[#003d44] rounded-full disabled:opacity-40 transition cursor-pointer shrink-0 mb-0.5 shadow-sm active:scale-95"
-            title="Send message (Enter)"
-          >
-            <Send className="w-4 h-4" />
-          </button>
-        </form>
-      </div>
-
-      {/* Report Modal */}
       {showReportModal && (
-        <div className="absolute inset-0 bg-black/50 z-40 flex items-center justify-center p-4">
-          <div className="bg-white rounded-2xl max-w-sm w-full p-5 space-y-4 shadow-xl">
-            <h3 className="text-sm font-bold text-gray-900">Report Conversation</h3>
-            <p className="text-xs text-gray-500">Help us keep the BLX Orbit marketplace safe by reporting suspicious behavior.</p>
-            <form onSubmit={handleReportSubmit} className="space-y-3">
-              <div>
-                <label className="text-[11px] font-semibold text-gray-700 block mb-1">Reason</label>
-                <select
-                  value={reportReason}
-                  onChange={(e) => setReportReason(e.target.value)}
-                  className="w-full text-xs border border-gray-300 rounded-lg p-2 focus:border-[#002f34]"
-                >
-                  <option value="SPAM_OR_FRAUD">Spam or Payment Fraud</option>
-                  <option value="INAPPROPRIATE_CONTENT">Harassment or Abusive Language</option>
-                  <option value="PROHIBITED_ITEM">Prohibited or Illegal Item</option>
-                  <option value="MISLEADING_PRICE">Fake Listing / Misleading Price</option>
-                  <option value="OTHER">Other Issue</option>
-                </select>
-              </div>
-              <div>
-                <label className="text-[11px] font-semibold text-gray-700 block mb-1">Details (Optional)</label>
-                <textarea
-                  value={reportDetails}
-                  onChange={(e) => setReportDetails(e.target.value)}
-                  placeholder="Provide context for moderation team..."
-                  rows={3}
-                  className="w-full text-xs border border-gray-300 rounded-lg p-2 focus:border-[#002f34]"
-                />
-              </div>
-              <div className="flex justify-end gap-2 pt-2">
-                <button type="button" onClick={() => setShowReportModal(false)} className="px-3 py-1.5 text-xs text-gray-600 hover:bg-gray-100 rounded-lg">Cancel</button>
-                <button type="submit" className="px-3 py-1.5 text-xs bg-rose-600 text-white font-bold rounded-lg hover:bg-rose-700">Submit Report</button>
-              </div>
-            </form>
-          </div>
-        </div>
+        <ChatReportModal
+          onClose={() => setShowReportModal(false)}
+          onSubmit={(reason, details) => {
+            onReportChat?.(reason, details);
+            setShowReportModal(false);
+          }}
+        />
       )}
     </div>
   );

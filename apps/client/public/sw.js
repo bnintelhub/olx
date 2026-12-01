@@ -153,7 +153,11 @@ try {
         const title = notification.title || data.title || data.senderName || 'New Message';
         const body = notification.body || data.body || data.messageText || 'Sent a new message';
         const conversationId = data.conversationId || 'default';
-        const clickAction = data.click_action || data.url || `/chat?conversationId=${conversationId}`;
+        const clickAction =
+          data.click_action ||
+          data.clickUrl ||
+          data.url ||
+          (conversationId !== 'default' ? `/chat?conversationId=${encodeURIComponent(conversationId)}` : '/chat');
 
         self.registration.showNotification(title, {
           body,
@@ -184,21 +188,36 @@ try {
   console.warn('[SW] Firebase messaging initialization skipped or offline:', err);
 }
 
+function resolveSwClickAction(notificationData) {
+  const d = notificationData || {};
+  const fcmData = (d.FCM_MSG && d.FCM_MSG.data) || {};
+  const fcmLink = d.FCM_MSG && d.FCM_MSG.fcmOptions && d.FCM_MSG.fcmOptions.link;
+  const convId = d.conversationId || fcmData.conversationId;
+  return (
+    d.click_action ||
+    d.clickUrl ||
+    d.url ||
+    fcmLink ||
+    fcmData.click_action ||
+    fcmData.clickUrl ||
+    fcmData.url ||
+    (convId && convId !== 'default' ? `/chat?conversationId=${encodeURIComponent(convId)}` : '/chat')
+  );
+}
+
 // Notification click handler: focuses active tab or opens a new chat window
 self.addEventListener('notificationclick', (event) => {
   event.notification.close();
-  const clickAction = event.notification.data?.click_action || '/chat';
+  const clickAction = resolveSwClickAction(event.notification.data);
   const targetUrl = new URL(clickAction, self.location.origin).href;
 
   event.waitUntil(
-    clients.matchAll({ type: 'window', includeUncontrolled: true }).then((windowClients) => {
-      // 1. If any tab on our origin is open, focus it and navigate
+    clients.matchAll({ type: 'window', includeUncontrolled: true }).then(async (windowClients) => {
+      // 1. If any tab on our origin is open, navigate it to targetUrl and focus
       for (const client of windowClients) {
         if (client.url.startsWith(self.location.origin) && 'focus' in client) {
-          if ('navigate' in client) {
-            client.navigate(targetUrl);
-          }
-          return client.focus();
+          const navigated = 'navigate' in client ? await client.navigate(targetUrl).catch(() => null) : null;
+          return (navigated || client).focus();
         }
       }
       // 2. Otherwise open a new window

@@ -131,7 +131,46 @@ describe('ChatService - Business Rules & Integrity', () => {
 
     const conv = await ChatService.startConversation('user-buyer', 'ad-1');
     expect(conv.id).toBe('conv-existing-123');
+    expect(conv.createdMessage).toBeNull();
     expect(prisma.conversation.create).not.toHaveBeenCalled();
+    expect(prisma.message.create).not.toHaveBeenCalled();
+  });
+
+  it('creates an empty conversation without auto-sending any message when initialMessage is omitted', async () => {
+    vi.mocked(prisma.ad.findUnique).mockResolvedValueOnce({
+      id: 'ad-new-1',
+      title: 'iPhone 15',
+      userId: 'user-seller',
+      status: 'ACTIVE',
+      deletedAt: null,
+      images: [],
+      user: { id: 'user-seller', profile: { name: 'Seller' } },
+    } as any);
+    vi.mocked(prisma.block.findFirst).mockResolvedValueOnce(null);
+    vi.mocked(prisma.conversation.findUnique).mockResolvedValueOnce(null);
+    vi.mocked(prisma.conversation.create).mockResolvedValueOnce({
+      id: 'conv-new-1',
+      adId: 'ad-new-1',
+      buyerId: 'user-buyer',
+      sellerId: 'user-seller',
+      lastMessageText: null,
+      lastMessageAt: null,
+      lastActivityAt: new Date(),
+      buyerUnreadCount: 0,
+      sellerUnreadCount: 0,
+      isBlocked: false,
+      status: 'ACTIVE',
+      createdAt: new Date(),
+      ad: { id: 'ad-new-1', title: 'iPhone 15', price: 60000, status: 'ACTIVE', slug: 'iphone-15', images: [] },
+      buyer: { id: 'user-buyer', profile: { name: 'Buyer' } },
+      seller: { id: 'user-seller', profile: { name: 'Seller' } },
+    } as any);
+
+    const conv = await ChatService.startConversation('user-buyer', 'ad-new-1');
+    expect(conv.id).toBe('conv-new-1');
+    expect(conv.lastMessageText).toBeNull();
+    expect(conv.createdMessage).toBeNull();
+    expect(prisma.message.create).not.toHaveBeenCalled();
   });
 
   it('enforces participant authorization on message send', async () => {
