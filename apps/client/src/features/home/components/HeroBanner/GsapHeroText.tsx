@@ -104,6 +104,7 @@ export const GsapHeroText: React.FC<GsapHeroTextProps> = ({
     }
 
     let isCancelled = false;
+    let stepTimer: ReturnType<typeof setTimeout> | null = null;
     setIsTypingComplete(false);
     setDisplayedLine1('');
     setDisplayedLine2('');
@@ -162,7 +163,6 @@ export const GsapHeroText: React.FC<GsapHeroTextProps> = ({
       // 60fps High-Performance Kinetic Typewriter Fallback
       let currentIdx1 = 0;
       let currentIdx2 = 0;
-      let stepTimer: ReturnType<typeof setTimeout> | null = null;
 
       const typeLine1 = () => {
         if (isCancelled) return;
@@ -189,58 +189,59 @@ export const GsapHeroText: React.FC<GsapHeroTextProps> = ({
       };
 
       stepTimer = setTimeout(typeLine1, 50);
-
-      return () => {
-        if (stepTimer) clearTimeout(stepTimer);
-      };
     });
 
     return () => {
       isCancelled = true;
+      if (stepTimer) clearTimeout(stepTimer);
     };
   }, [bannerId, line1, line2, title]);
 
   return (
     <div ref={containerRef} className="flex flex-col justify-center text-left w-full select-none min-w-0">
-      {/* Badges Row: Clean mint-tinted pills matching green/white marketplace theme */}
-      <div className="flex flex-wrap items-center gap-1.5 sm:gap-2 mb-2.5 sm:mb-4">
-        <span className="inline-flex items-center gap-1.5 rounded-full bg-[#F1FAF4] border border-[#C6E6D2] text-[#053B24] px-3 py-1 text-[11px] sm:text-xs font-semibold shadow-2xs">
-          <Star size={12} className="fill-[#007F3E] text-[#007F3E]" />
+      {/* Badges Row: Single fixed-height strip so extra location/category pills never wrap lines */}
+      <div className="flex items-center gap-1.5 sm:gap-2 mb-2.5 sm:mb-4 h-7 sm:h-8 pr-20 sm:pr-24 overflow-hidden">
+        <span className="inline-flex items-center gap-1.5 rounded-full bg-[#F1FAF4] border border-[#C6E6D2] text-[#053B24] px-2.5 sm:px-3 py-1 text-[11px] sm:text-xs font-semibold shadow-2xs shrink-0 whitespace-nowrap">
+          <Star size={12} className="fill-[#007F3E] text-[#007F3E] shrink-0" />
           <span>Featured Promotion</span>
         </span>
 
         {locationText && (
-          <span className="inline-flex items-center gap-1 rounded-full bg-white/90 border border-[#D4E6DA] px-3 py-1 text-[11px] sm:text-xs font-medium text-[#053B24] shadow-2xs max-w-[160px] truncate">
+          <span className="inline-flex items-center gap-1 rounded-full bg-white/90 border border-[#D4E6DA] px-2.5 sm:px-3 py-1 text-[11px] sm:text-xs font-medium text-[#053B24] shadow-2xs max-w-[130px] sm:max-w-[160px] truncate shrink-0">
             <MapPin size={11} className="text-[#053B24] shrink-0" />
             <span className="truncate">{locationText}</span>
           </span>
         )}
 
         {categoryText && (
-          <span className="inline-flex items-center gap-1 rounded-full bg-white/90 border border-[#D4E6DA] px-3 py-1 text-[11px] sm:text-xs font-medium text-[#053B24] shadow-2xs max-w-[160px] truncate">
+          <span className="hidden sm:inline-flex items-center gap-1 rounded-full bg-white/90 border border-[#D4E6DA] px-3 py-1 text-xs font-medium text-[#053B24] shadow-2xs max-w-[160px] truncate shrink-0">
             <Tag size={11} className="text-[#007F3E] shrink-0" />
             <span className="truncate">{categoryText}</span>
           </span>
         )}
       </div>
 
-      {/* Title Area: Strict single-line ellipsis per segment so long titles never wrap or overflow */}
-      <div className="relative flex flex-col items-start gap-1.5 min-w-0 max-w-full">
+      {/* Title Area: Reserved height keeps subtitle and CTAs anchored across 1-line and 2-line slides */}
+      <div className="relative flex flex-col justify-center items-start gap-1.5 min-w-0 max-w-full min-h-[68px] sm:min-h-[106px] lg:min-h-[128px]">
         <h1
           title={title || undefined}
           className="w-full min-w-0 flex flex-col items-start gap-1.5"
         >
           <span className="block max-w-full truncate text-xl sm:text-4xl lg:text-[52px] font-black tracking-tight leading-[1.08] text-[#053B24]">
-            {displayedLine1 || (!displayedLine2 ? line1 : '')}
+            {displayedLine1 || '\u00A0'}
           </span>
 
           {line2 && (
             <span className="relative inline-block max-w-full">
-              <span className="block max-w-full truncate rounded-xl sm:rounded-2xl bg-[#007F3E] px-2.5 py-0.5 sm:px-5 sm:py-1.5 text-lg sm:text-3xl lg:text-[42px] font-black tracking-tight leading-tight text-white shadow-sm">
-                {displayedLine2 || line2}
+              <span
+                className={`block max-w-full truncate rounded-xl sm:rounded-2xl bg-[#007F3E] px-2.5 py-0.5 sm:px-5 sm:py-1.5 text-lg sm:text-3xl lg:text-[42px] font-black tracking-tight leading-tight text-white shadow-sm transition-opacity duration-150 ${
+                  displayedLine2 ? 'opacity-100' : 'opacity-0'
+                }`}
+              >
+                {displayedLine2 || '\u00A0'}
               </span>
               <svg
-                className={`mt-1 w-36 sm:w-52 h-2 text-[#F5B82E] pointer-events-none transition-opacity duration-300 ${
+                className={`mt-1 w-32 sm:w-52 h-2 text-[#F5B82E] pointer-events-none transition-opacity duration-300 ${
                   isTypingComplete || displayedLine2 ? 'opacity-95' : 'opacity-0'
                 }`}
                 viewBox="0 0 180 10"
@@ -254,33 +255,35 @@ export const GsapHeroText: React.FC<GsapHeroTextProps> = ({
         </h1>
       </div>
 
-      {/* Subtitle with optional discount highlight badge */}
-      {subtitle && (
-        <p className="mt-2.5 sm:mt-4 text-xs sm:text-base lg:text-[17px] text-[#1D3B2C] font-medium leading-relaxed max-w-xl line-clamp-2 overflow-hidden text-ellipsis">
-          {subtitle.split(/(\b\d+%\s*OFF\b)/gi).map((part, idx) =>
-            /^\d+%\s*OFF$/i.test(part) ? (
-              <span
-                key={idx}
-                className="inline-block rounded-md bg-[#FCD34D] text-[#053B24] font-extrabold px-2 py-0.5 mx-0.5 text-xs sm:text-sm align-middle"
-              >
-                {part}
-              </span>
-            ) : (
-              <React.Fragment key={idx}>{part}</React.Fragment>
-            )
-          )}
-        </p>
-      )}
+      {/* Subtitle slot: Reserved height prevents CTA buttons from jumping between slides */}
+      <div className="mt-2.5 sm:mt-4 h-[34px] sm:h-[48px] lg:h-[54px] overflow-hidden">
+        {subtitle && (
+          <p className="text-xs sm:text-base lg:text-[17px] text-[#1D3B2C] font-medium leading-[1.45] max-w-xl line-clamp-2 overflow-hidden text-ellipsis">
+            {subtitle.split(/(\b\d+%\s*OFF\b)/gi).map((part, idx) =>
+              /^\d+%\s*OFF$/i.test(part) ? (
+                <span
+                  key={idx}
+                  className="inline-block rounded-md bg-[#FCD34D] text-[#053B24] font-extrabold px-1.5 py-0.5 mx-0.5 text-[11px] sm:text-sm align-middle"
+                >
+                  {part}
+                </span>
+              ) : (
+                <React.Fragment key={idx}>{part}</React.Fragment>
+              )
+            )}
+          </p>
+        )}
+      </div>
 
       {/* CTA Action Buttons */}
-      <div className="mt-4 sm:mt-7 flex flex-wrap items-center gap-3 sm:gap-5">
+      <div className="mt-3.5 sm:mt-6 flex items-center gap-3 sm:gap-5 flex-nowrap whitespace-nowrap">
         <button
           type="button"
           onClick={(e) => {
             e.stopPropagation();
             onBannerClick();
           }}
-          className="inline-flex items-center gap-2 sm:gap-2.5 rounded-full bg-[#053B24] hover:bg-[#075232] active:bg-[#032919] px-5 py-2.5 sm:px-7 sm:py-3 text-xs sm:text-sm font-bold text-white shadow-md shadow-emerald-950/15 transition-all hover:scale-[1.02] active:scale-95 cursor-pointer"
+          className="inline-flex items-center gap-2 sm:gap-2.5 rounded-full bg-[#053B24] hover:bg-[#075232] active:bg-[#032919] px-4 py-2 sm:px-7 sm:py-3 text-xs sm:text-sm font-bold text-white shadow-md shadow-emerald-950/15 transition-all hover:scale-[1.02] active:scale-95 cursor-pointer shrink-0"
         >
           <span>{ctaText || 'Shop Now'}</span>
           <ArrowRight size={16} strokeWidth={2.5} />

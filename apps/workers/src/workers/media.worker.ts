@@ -7,6 +7,7 @@ import { prisma } from '@olx/database';
 import { getRedisBullConnection } from '../config/env';
 import { MediaProcessingJobData, MediaProcessJobData } from './media/media.types';
 import { detectFocalPoint } from './media/focal-point.util';
+import { processImageBuffer } from './media/watermark.util';
 
 // Re-export types for consumer compatibility
 export { MediaProcessingJobData, MediaProcessJobData };
@@ -91,27 +92,18 @@ export function startMediaWorker() {
           const metadata = await image.metadata();
 
           const isRotated = metadata.orientation && [5, 6, 7, 8].includes(metadata.orientation);
-          const width = isRotated ? (metadata.height || 0) : (metadata.width || 0);
-          const height = isRotated ? (metadata.width || 0) : (metadata.height || 0);
+          const rawWidth = isRotated ? (metadata.height || 0) : (metadata.width || 0);
+          const rawHeight = isRotated ? (metadata.width || 0) : (metadata.height || 0);
 
-          if (width > 6000 || height > 6000) {
-            throw new Error(`Image dimensions ${width}x${height} exceed the allowable limit of 6000x6000px.`);
+          if (rawWidth > 6000 || rawHeight > 6000) {
+            throw new Error(`Image dimensions ${rawWidth}x${rawHeight} exceed the allowable limit of 6000x6000px.`);
           }
+
+          const { webpBuffer, width, height } = await processImageBuffer(fileBuffer, {
+            applyWatermark: entityType === 'LISTING',
+          });
 
           const focalPoint = await detectFocalPoint(tempFullPath, width, height);
-
-          // Rotate first to normalize EXIF, convert to sRGB
-          let pipeline = sharp(fileBuffer, { limitInputPixels: 64000000 })
-            .rotate()
-            .toColorspace('srgb');
-
-          const webpBuffer = await pipeline
-            .webp({ quality: 100, effort: 3 })
-            .toBuffer();
-
-          if (!webpBuffer || webpBuffer.length === 0) {
-            throw new Error('Image optimization resulted in empty (0 bytes) file');
-          }
 
           const baseDir = `images/${year}/${month}/${day}/${assetId}`;
           const imageKey = `${baseDir}/image.webp`;
@@ -162,7 +154,8 @@ export function startMediaWorker() {
           await storage.delete(tempStorageKey).catch(() => {});
         }
 
-        console.log(`[Worker - media-processing] Successfully processed Asset ${assetId}`);
+        const watermarkTag = isImage && entityType === 'LISTING' ? ' [BLX Orbit Watermarked]' : '';
+        console.log(`[Worker - media-processing] Successfully processed Asset ${assetId}${watermarkTag}`);
       } catch (err: any) {
         console.error(`[Worker - media-processing] Failed processing Asset ${assetId}:`, err);
         const attemptsMade = job.attemptsMade;
@@ -248,24 +241,9 @@ export function startMediaWorker() {
 
       try {
         const fileBuffer = await fs.promises.readFile(tempPath);
-        const image = sharp(fileBuffer, { failOn: 'error', limitInputPixels: 64000000 });
-        const metadata = await image.metadata();
-
-        const isRotated = metadata.orientation && [5, 6, 7, 8].includes(metadata.orientation);
-        const width = isRotated ? (metadata.height || 0) : (metadata.width || 0);
-        const height = isRotated ? (metadata.width || 0) : (metadata.height || 0);
-
-        let pipeline = sharp(fileBuffer, { limitInputPixels: 64000000 })
-          .rotate()
-          .toColorspace('srgb');
-
-        const webpBuffer = await pipeline
-          .webp({ quality: 100, effort: 3 })
-          .toBuffer();
-
-        if (!webpBuffer || webpBuffer.length === 0) {
-          throw new Error('Image optimization resulted in empty (0 bytes) file');
-        }
+        const { webpBuffer, width, height } = await processImageBuffer(fileBuffer, {
+          applyWatermark: resource === 'ads',
+        });
 
         const imagePath = buildMediaPath({ resource, resourceId, mediaType, mediaId, variant: 'image', format: 'webp' });
 
@@ -284,7 +262,14 @@ export function startMediaWorker() {
         }).catch(() => {});
 
         await fs.promises.unlink(tempPath).catch(() => {});
-        console.log(`[Worker - media-process (legacy)] Successfully processed Media ID: ${mediaId}`);
+        const watermarkTag = resource === 'ads' ? ' [BLX Orbit Watermarked]' : '';
+        console.log(`[Worker - media-process (legacy)] Successfully processed Media ID: ${mediaId}${watermarkTag}`);
+        return {
+          status: 'READY',
+          width,
+          height,
+          storageKey: imagePath,
+        };
       } catch (err: any) {
         console.error(`[Worker - media-process (legacy)] Failed processing Media ID: ${mediaId}:`, err);
         const attemptsMade = job.attemptsMade;

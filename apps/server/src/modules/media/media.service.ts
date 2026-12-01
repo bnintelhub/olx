@@ -11,7 +11,7 @@ import { prisma } from '../../config/prisma';
 import { AppError } from '../../shared/errors/app-error';
 import { defaultStorage } from '../../integrations/storage/storage.adapter';
 import { validateImageMagicBytes, getImageDimensions } from '../../shared/utils/image-validator.util';
-import { queueMediaProcessingJob } from '../../jobs/media.job';
+import { queueMediaProcessingJob, waitForMediaJob } from '../../jobs/media.job';
 
 export class MediaService {
   // Generates a strict, collision-free, server-controlled Media ID
@@ -189,12 +189,14 @@ export class MediaService {
       },
     });
 
-    // Immediately write initial image file to single storage location so URLs resolve immediately with 200 OK
-    try {
-      const fileBuffer = await fs.promises.readFile(tempPath);
-      await defaultStorage.writeVariantFile(imagePath, fileBuffer);
-    } catch (writeErr) {
-      console.warn('[MediaService] Instant storage sync warning:', writeErr);
+    // Avoid exposing raw unwatermarked listing images under immutable cache headers before worker finishes
+    if (resource !== 'ads') {
+      try {
+        const fileBuffer = await fs.promises.readFile(tempPath);
+        await defaultStorage.writeVariantFile(imagePath, fileBuffer);
+      } catch (writeErr) {
+        console.warn('[MediaService] Instant storage sync warning:', writeErr);
+      }
     }
 
     // Add job to BullMQ queue without blocking
@@ -216,12 +218,67 @@ export class MediaService {
     return {
       mediaId,
       job,
+      tempPath,
+      resource,
+      status: 'processing',
+      width: null as number | null,
+      height: null as number | null,
       originalName: path.basename(part.filename || 'image.jpg'),
       mimeType: validated.mimeType,
       fileSize: size,
       storageKey: imagePath,
       variants: publicVariants,
     };
+  }
+
+  // Waits briefly for listing image watermarking so the saved URL serves the watermarked image directly
+  static async finalizeQueuedImages(stagedUploads: any[], resource: string): Promise<void> {
+    if (resource !== 'ads' || stagedUploads.length === 0) {
+      return;
+    }
+
+    const jobResults = await Promise.all(
+      stagedUploads.map((item) => waitForMediaJob(item.job, 8000))
+    );
+
+    const mediaIds = stagedUploads.map((item) => item.mediaId);
+    const dbAssets = await prisma.mediaAsset.findMany({
+      where: { id: { in: mediaIds } },
+      select: { id: true, status: true, width: true, height: true, failureReason: true },
+    });
+    const assetMap = new Map(dbAssets.map((asset) => [asset.id, asset]));
+
+    for (let i = 0; i < stagedUploads.length; i++) {
+      const item = stagedUploads[i];
+      const jobResult = jobResults[i];
+      const dbAsset = assetMap.get(item.mediaId);
+
+      if (jobResult?.status === 'FAILED' || dbAsset?.status === 'FAILED') {
+        throw new AppError(
+          400,
+          'IMAGE_PROCESSING_FAILED',
+          dbAsset?.failureReason || `Failed to process image "${item.originalName}"`
+        );
+      }
+
+      if (jobResult?.status === 'READY' || dbAsset?.status === 'READY') {
+        item.status = 'ready';
+        item.width = jobResult?.width ?? dbAsset?.width ?? null;
+        item.height = jobResult?.height ?? dbAsset?.height ?? null;
+        continue;
+      }
+
+      // Fallback only if worker didn't complete within wait window, leaving tempPath queued for worker catch-up
+      try {
+        const destPath = path.join(defaultStorage.getUploadDir(), ...item.storageKey.split('/'));
+        if (!fs.existsSync(destPath) && item.tempPath && fs.existsSync(item.tempPath)) {
+          const fileBuffer = await fs.promises.readFile(item.tempPath);
+          await defaultStorage.writeVariantFile(item.storageKey, fileBuffer);
+        }
+      } catch (fallbackErr) {
+        console.warn('[MediaService] Listing fallback sync warning:', fallbackErr);
+      }
+    }
   }
 
   // Uploads single image, persists temporary file, and queues job asynchronously (non-blocking)

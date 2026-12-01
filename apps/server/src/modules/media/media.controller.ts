@@ -24,7 +24,9 @@ export class MediaController {
 
     const query = (request.query as any) || {};
     const defaultResource =
-      request.url.includes('/ads') || request.url.includes('/listings') ? 'ads' : undefined;
+      request.url.includes('/ads') || request.url.includes('/listings') || request.url.includes('/upload-images')
+        ? 'ads'
+        : undefined;
     const rawResource = query.resource || defaultResource;
     // Map profile / user aliases to 'users'
     const resource = rawResource === 'profile' || rawResource === 'user' ? 'users' : rawResource;
@@ -73,17 +75,19 @@ export class MediaController {
       throw new AppError(400, 'NO_FILES_UPLOADED', 'Please select at least one image file to upload');
     }
 
-    // Pure asynchronous response: worker processes variants concurrently in the background
+    // Ensure newly uploaded listing images finish BLX Orbit watermarking before URLs are returned
+    await MediaService.finalizeQueuedImages(stagedUploads, resource);
+
     const results = stagedUploads.map((item) => {
       const singleUrl = toPublicMediaUrl(item.storageKey || item.variants.url, baseUrl);
       return {
         mediaId: item.mediaId,
-        status: 'processing',
+        status: item.status || 'processing',
         originalName: item.originalName,
         mimeType: item.mimeType,
         fileSize: item.fileSize,
-        width: null,
-        height: null,
+        width: item.width ?? null,
+        height: item.height ?? null,
         focalPoint: { x: 0.5, y: 0.5 },
         variants: { url: singleUrl },
         url: singleUrl,

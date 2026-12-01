@@ -22,6 +22,7 @@ interface ChatMessageRowProps {
   onRetryMessage?: (id: string) => void;
   onCancelUpload?: (id: string) => void;
   onImageLoaded?: () => void;
+  onImageClick?: (imageUrl: string) => void;
 }
 
 const RING_RADIUS = 18;
@@ -36,6 +37,7 @@ export const ChatMessageRow: React.FC<ChatMessageRowProps> = React.memo(({
   onRetryMessage,
   onCancelUpload,
   onImageLoaded,
+  onImageClick,
 }) => {
   const attachmentSrc = formatAttachmentUrl(msg.localPreviewUrl || msg.attachmentUrl);
   const [imgLoadFailed, setImgLoadFailed] = useState(false);
@@ -103,7 +105,7 @@ export const ChatMessageRow: React.FC<ChatMessageRowProps> = React.memo(({
                   }`}
                   onClick={() => {
                     if (!isUploading && !isFailed && attachmentSrc) {
-                      window.open(attachmentSrc, '_blank');
+                      onImageClick?.(attachmentSrc);
                     }
                   }}
                   loading="eager"

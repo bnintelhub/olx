@@ -70,7 +70,7 @@ export interface HeroBannerProps {
 export const HeroBanner: React.FC<HeroBannerProps> = ({ onOpenPostAd }) => {
   const navigate = useNavigate();
   const { user, openAuthModal } = useAuthStore();
-  const { data: activeBanners = [] } = useBannersQuery('HOME_HERO');
+  const { data: activeBanners = [], isLoading } = useBannersQuery('HOME_HERO');
 
   const [activeBannerIndex, setActiveBannerIndex] = useState(0);
   const [isHovered, setIsHovered] = useState(false);
@@ -80,8 +80,9 @@ export const HeroBanner: React.FC<HeroBannerProps> = ({ onOpenPostAd }) => {
   const trackedImpressions = useRef<Set<string>>(new Set());
   const rafId = useRef<number | null>(null);
 
+  const safeBannerIndex = activeBanners.length > 0 ? activeBannerIndex % activeBanners.length : 0;
   // Current active promo banner
-  const currentPromo: BannerItem | undefined = activeBanners[activeBannerIndex];
+  const currentPromo: BannerItem | undefined = activeBanners[safeBannerIndex];
 
   // Record impression for the active promotional banner once
   useEffect(() => {
@@ -130,6 +131,23 @@ export const HeroBanner: React.FC<HeroBannerProps> = ({ onOpenPostAd }) => {
     setIsHovered(true);
   }, []);
 
+  // Reserve matching fixed height while banners load to avoid pushing listings down
+  if (isLoading) {
+    return (
+      <section className="mx-auto max-w-[1500px] px-3 sm:px-6 lg:px-8 pt-3 sm:pt-4 pb-2">
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 lg:gap-5 items-stretch">
+          <div className="lg:col-span-8 xl:col-span-9">
+            <div className="h-[300px] sm:h-[370px] lg:h-[440px] rounded-2xl sm:rounded-3xl bg-slate-200/70 animate-pulse" />
+          </div>
+          <div className="hidden md:grid md:grid-cols-2 lg:col-span-4 xl:col-span-3 lg:flex lg:flex-col gap-4 h-auto lg:h-[440px]">
+            <div className="rounded-3xl bg-slate-200/70 animate-pulse flex-1 min-h-[160px]" />
+            <div className="rounded-3xl bg-slate-200/70 animate-pulse flex-1 min-h-[160px]" />
+          </div>
+        </div>
+      </section>
+    );
+  }
+
   // If no active banners exist, remain blank
   if (!currentPromo || activeBanners.length === 0) {
     return null;
@@ -174,7 +192,7 @@ export const HeroBanner: React.FC<HeroBannerProps> = ({ onOpenPostAd }) => {
             onMouseMove={handleMouseMove}
             onMouseEnter={handleMouseEnter}
             onMouseLeave={handleMouseLeave}
-            className={`relative overflow-hidden rounded-2xl sm:rounded-3xl bg-[#F4FAF6] text-[#053B24] border border-emerald-200/80 shadow-sm min-h-[250px] sm:min-h-[360px] lg:h-[440px] flex items-center ${
+            className={`relative overflow-hidden rounded-2xl sm:rounded-3xl bg-[#F4FAF6] text-[#053B24] border border-emerald-200/80 shadow-sm h-[300px] sm:h-[370px] lg:h-[440px] flex items-center ${
               currentPromo.targetUrl ? 'cursor-pointer' : ''
             }`}
           >
@@ -204,12 +222,12 @@ export const HeroBanner: React.FC<HeroBannerProps> = ({ onOpenPostAd }) => {
             ======================================================== */}
         <AnimatePresence mode="wait">
           <motion.div
-            key={currentPromo.id || activeBannerIndex}
+            key={currentPromo.id || safeBannerIndex}
             initial={{ opacity: 0, x: -12 }}
             animate={{ opacity: 1, x: 0 }}
             exit={{ opacity: 0, x: 12 }}
             transition={{ duration: 0.4, ease: 'easeOut' }}
-            className="relative z-10 w-full p-5 sm:p-8 lg:p-14 flex items-center"
+            className="relative z-10 w-full h-full p-4 pb-10 sm:p-8 sm:pb-12 lg:p-14 flex items-center"
           >
             <div className="w-full max-w-xl sm:max-w-2xl lg:max-w-3xl flex flex-col justify-center text-left min-w-0">
               <GsapHeroText
@@ -269,7 +287,7 @@ export const HeroBanner: React.FC<HeroBannerProps> = ({ onOpenPostAd }) => {
                 type="button"
                 onClick={() => setActiveBannerIndex(idx)}
                 className={`transition-all duration-300 rounded-full cursor-pointer ${
-                  idx === activeBannerIndex
+                  idx === safeBannerIndex
                     ? 'w-7 h-2 bg-[#007F3E] shadow-xs'
                     : 'w-2 h-2 bg-[#053B24]/25 hover:bg-[#053B24]/50'
                 }`}

@@ -11,6 +11,7 @@ import { checkDatabaseConnection, prisma } from './config/prisma';
 import { setupChatSocket } from './modules/chat/chat.socket';
 import { setupAdminMetricsSocket } from './modules/admin/admin.socket';
 import { closeOtpQueue } from './jobs/otp.job';
+import { closeMediaQueues } from './jobs/media.job';
 import { setupSocketRedisAdapter, closeSocketRedisAdapter } from './integrations/redis/socket.adapter';
 
 async function startServer() {
@@ -85,6 +86,7 @@ async function startServer() {
       io.close();
       await closeSocketRedisAdapter();
       await closeOtpQueue();
+      await closeMediaQueues();
       await app.close();
       await prisma.$disconnect();
       redis.disconnect();

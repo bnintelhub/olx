@@ -5,6 +5,7 @@ import { ConversationItem } from './ChatConversationList';
 import { ChatInputBar } from './ChatInputBar';
 import { ChatMessageRow } from './ChatMessageRow';
 import { ChatReportModal } from './ChatReportModal';
+import { ChatImageLightbox } from './ChatImageLightbox';
 import { useThreadAutoScroll } from '../hooks/useThreadAutoScroll';
 import type { MessageItem } from '../types/chat.types';
 
@@ -57,10 +58,12 @@ export const ChatMessageThread: React.FC<ChatMessageThreadProps> = React.memo(({
   const [showReportModal, setShowReportModal] = useState(false);
   const [clickedPrompts, setClickedPrompts] = useState<string[]>([]);
   const [headerImgError, setHeaderImgError] = useState(false);
+  const [previewImageUrl, setPreviewImageUrl] = useState<string | null>(null);
 
   useEffect(() => {
     setHeaderImgError(false);
     setShowMenu(false);
+    setPreviewImageUrl(null);
   }, [conversation?.id]);
 
   const { containerRef, handleScroll, handleMediaLoaded } = useThreadAutoScroll({
@@ -229,6 +232,7 @@ export const ChatMessageThread: React.FC<ChatMessageThreadProps> = React.memo(({
               onRetryMessage={onRetryMessage}
               onCancelUpload={onCancelUpload}
               onImageLoaded={handleMediaLoaded}
+              onImageClick={setPreviewImageUrl}
             />
           ))
         )}
@@ -277,6 +281,13 @@ export const ChatMessageThread: React.FC<ChatMessageThreadProps> = React.memo(({
             onReportChat?.(reason, details);
             setShowReportModal(false);
           }}
+        />
+      )}
+
+      {previewImageUrl && (
+        <ChatImageLightbox
+          imageUrl={previewImageUrl}
+          onClose={() => setPreviewImageUrl(null)}
         />
       )}
     </div>
