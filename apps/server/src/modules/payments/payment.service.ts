@@ -42,7 +42,7 @@ export class PaymentService {
     const configuredUrl = type === 'success' ? env.PAYU_SUCCESS_URL : env.PAYU_FAILURE_URL;
     if (configuredUrl) return configuredUrl.replace(/\/+$/, '');
 
-    const host = process.env.SERVER_URL || `http://localhost:${env.PORT}`;
+    const host = env.SERVER_URL || process.env.SERVER_URL || env.APP_URL || `http://localhost:${env.PORT}`;
     const cleanHost = host.replace(/\/+$/, '');
     return `${cleanHost}/api/v1/payments/payu/${type}`;
   }

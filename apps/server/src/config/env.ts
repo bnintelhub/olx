@@ -142,3 +142,13 @@ if (!parsed.success) {
 }
 
 export const env = parsed.data;
+
+if (
+  env.NODE_ENV === 'production' &&
+  (env.PAYU_MERCHANT_KEY === 'payu_merchant_key_placeholder' ||
+    env.PAYU_MERCHANT_SALT === 'payu_merchant_salt_placeholder')
+) {
+  console.warn(
+    '[Env Warning] NODE_ENV=production is running without valid PAYU_MERCHANT_KEY / PAYU_MERCHANT_SALT. Online payments will return 503 PAYMENT_GATEWAY_NOT_CONFIGURED until configured.'
+  );
+}

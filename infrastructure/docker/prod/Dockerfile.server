@@ -23,5 +23,6 @@ RUN pnpm --filter @olx/database build
 RUN pnpm --filter @olx/shared build
 RUN pnpm --filter @olx/server build
 
+WORKDIR /app/apps/server
 EXPOSE 5000
-CMD ["pnpm", "--filter", "@olx/server", "start"]
+CMD ["node", "dist/server.js"]

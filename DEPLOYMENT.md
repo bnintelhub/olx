@@ -8,13 +8,13 @@
 
 BharatMarket runs on a containerized stack orchestrated via **Docker Compose** (`docker-compose.prod.yml`), tuned for a single VPS paired with an **external managed PostgreSQL** database (e.g., Neon DB, Hostinger Managed PostgreSQL, or AWS RDS):
 
-- **Nginx Gateway (`nginx`)**: Unified reverse proxy listening on ports `80` (ACME challenge + `/health` + `301` redirect to HTTPS) and `443` (TLS 1.2/1.3 + HTTP/2 + HSTS). Routes `/api/*`, `/socket.io`, and SSE streams to `server`, `/media/*` directly from disk, `/admin/*` to Admin SPA, and `/` to Client SPA. Ships with a fallback self-signed certificate so the container starts immediately before real domain SSL certs are mounted.
+- **Nginx Gateway (`nginx`)**: Unified reverse proxy bound by default to loopback (`127.0.0.1:18080` / `127.0.0.1:18443`) so a VPS host Nginx can terminate domain Let's Encrypt TLS on `:80`/`:443` cleanly (override with `NGINX_HTTP_BIND=0.0.0.0:80` and `NGINX_HTTPS_BIND=0.0.0.0:443` when running standalone). Routes `/api/*`, `/socket.io`, and SSE streams to `server`, `/media/*` directly from disk, `/admin/*` to Admin SPA, and `/` to Client SPA. Ships with a fallback self-signed certificate so the container starts immediately.
 - **Backend API (`server`)**: Fastify 5 REST API + Clustered Socket.IO server running on internal port `5000`.
 - **Background Workers (`workers`)**: BullMQ worker service processing Sharp WebP image variants, OTP dispatches, push notifications, and Phase 1 Feed/Recommendation events.
 - **Client Web App (`client`)**: Production React 18 SPA served via Nginx.
 - **Admin Portal (`admin`)**: Production React 18 Admin Operations portal served via Nginx at `/admin/`.
 - **Redis 7 (`redis`)**: In-memory cache, BullMQ queue store, and Socket.IO cluster adapter configured with `--appendonly yes --maxmemory 512mb --maxmemory-policy noeviction` so queued jobs and pub/sub messages are never silently evicted.
-- **PostgreSQL (`postgres` — Optional Profile)**: External cloud PostgreSQL is used by default (zero DB CPU/RAM load on your VPS). A containerized PostgreSQL 16 service is available only when explicitly enabled via `--profile local-db`.
+- **PostgreSQL 16 (`postgres`)**: Containerized PostgreSQL 16 service (`bharatmarket_postgres`, bound on `127.0.0.1:5432` by default for host backups/migrations). Use `DOCKER_DATABASE_URL` when `.env.production` sets `127.0.0.1:5432` for host commands while containers connect over `@postgres:5432`.
 
 ---
 
@@ -83,18 +83,21 @@ nano .env.production
    ```
    *(Sub-paths for `/admin`, `/api`, `/media`, and callbacks derive from `APP_URL` unless overridden by `CLIENT_URL` / `ADMIN_URL`.)*
 
-2. **Database Connection (`DATABASE_URL`)**:
-   - **External Managed Postgres (Neon DB / Hostinger / RDS — Recommended)**:
-     ```env
-     DATABASE_URL="postgresql://USER:PASSWORD@HOST:5432/DB_NAME?schema=public&connection_limit=15&pool_timeout=20&sslmode=require"
-     ```
-     *(Note: `schema.prisma` reads `DATABASE_URL`. When running `prisma migrate deploy` against Neon, ensure the target connection supports advisory locks, or temporarily use the direct non-pooler Neon host for migrations.)*
-   - **Self-Hosted Postgres inside Docker (`--profile local-db` only)**:
+2. **Database Connection (`DATABASE_URL` / `DOCKER_DATABASE_URL`)**:
+   - **Self-Hosted Postgres inside Docker (`postgres` container — Default)**:
      ```env
      POSTGRES_DB=olx_marketplace
      POSTGRES_USER=postgres
      POSTGRES_PASSWORD=YourStrongDatabasePassword2026!
-     DATABASE_URL="postgresql://postgres:YourStrongDatabasePassword2026!@postgres:5432/olx_marketplace?schema=public&connection_limit=15&pool_timeout=20"
+     POSTGRES_BIND=127.0.0.1:5432
+     DATABASE_URL="postgresql://postgres:YourStrongDatabasePassword2026!@127.0.0.1:5432/olx_marketplace?schema=public"
+     DOCKER_DATABASE_URL="postgresql://postgres:YourStrongDatabasePassword2026!@postgres:5432/olx_marketplace?schema=public&connection_limit=15&pool_timeout=20"
+     ```
+     *(If host CLI scripts run directly on the VPS against `127.0.0.1:5432`, pass `--env-file .env.docker` or set `DOCKER_DATABASE_URL` with `@postgres:5432` for containers.)*
+   - **External Managed Postgres (Neon DB / Hostinger / RDS)**:
+     ```env
+     DATABASE_URL="postgresql://USER:PASSWORD@HOST:5432/DB_NAME?schema=public&connection_limit=15&pool_timeout=20&sslmode=require"
+     DIRECT_URL="postgresql://USER:PASSWORD@HOST:5432/DB_NAME?schema=public&sslmode=require"
      ```
 
 3. **Generate Secure JWT Secrets**:
@@ -129,11 +132,11 @@ nano .env.production
 ### Step 5: Build & Launch Containers
 
 ```bash
-# Default: External PostgreSQL (Neon / Hostinger / Cloud DB)
-docker compose -f docker-compose.prod.yml up -d --build
+# Default (with host Nginx proxying to 127.0.0.1:18080 / 127.0.0.1:18443)
+docker compose -f docker-compose.prod.yml --env-file .env.docker up -d --build
 
-# Optional: Include containerized PostgreSQL on the same VPS
-docker compose -f docker-compose.prod.yml --profile local-db up -d --build
+# Or if DOCKER_DATABASE_URL / NGINX_* are already inside .env.production
+docker compose -f docker-compose.prod.yml up -d --build
 ```
 
 Monitor startup logs:
@@ -142,6 +145,9 @@ Monitor startup logs:
 docker compose -f docker-compose.prod.yml logs -f
 ```
 
+> [!TIP]
+> Reference host Nginx config for `olx.bnorbit.tech` (with `client_max_body_size 50M` and unbuffered SSE/PayU proxying to `https://127.0.0.1:18443`) lives at `infrastructure/nginx/olx-host-nginx.prod.conf`.
+
 ---
 
 ### Step 6: Database Migrations & Initial Seeding
@@ -149,12 +155,12 @@ docker compose -f docker-compose.prod.yml logs -f
 Once `server` is running, apply Prisma migrations safely and seed initial data:
 
 ```bash
-# Apply production migrations
-docker compose -f docker-compose.prod.yml exec server pnpm db:migrate:deploy
+# Apply production migrations (works regardless of container WORKDIR)
+docker compose -f docker-compose.prod.yml exec server pnpm --filter @olx/database db:migrate:deploy
 
 # Seed categories, locations, and staff RBAC roles
-docker compose -f docker-compose.prod.yml exec server pnpm db:seed
-docker compose -f docker-compose.prod.yml exec server pnpm db:seed:roles
+docker compose -f docker-compose.prod.yml exec server pnpm --filter @olx/database db:seed
+docker compose -f docker-compose.prod.yml exec server pnpm --filter @olx/database db:seed:roles
 ```
 
 ---
@@ -229,8 +235,8 @@ git pull origin main
 # Rebuild and recreate updated containers
 docker compose -f docker-compose.prod.yml up -d --build
 
-# Apply any new Prisma migrations safely
-docker compose -f docker-compose.prod.yml exec server pnpm db:migrate:deploy
+# Apply any new Prisma migrations safely (works regardless of container WORKDIR)
+docker compose -f docker-compose.prod.yml exec server pnpm --filter @olx/database db:migrate:deploy
 ```
 
 ### Viewing Logs & Restarting Services

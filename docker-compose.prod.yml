@@ -1,19 +1,24 @@
 services:
   # ========================================================
-  # PostgreSQL 16 Relational Database Container (Optional - External Hostinger DB used by default)
-  # Run with `--profile local-db` only if you want a local container DB
+  # PostgreSQL 16 Relational Database Container
+  # Exposed on loopback by default so host migration/backup tools work safely.
   # ========================================================
   postgres:
     image: postgres:16-alpine
     container_name: bharatmarket_postgres
-    profiles: ["local-db"]
     restart: always
     env_file:
       - .env.production
+    environment:
+      POSTGRES_USER: "${POSTGRES_USER:-${DB_USER:-postgres}}"
+      POSTGRES_PASSWORD: "${POSTGRES_PASSWORD:-${DB_PASSWORD:-postgres}}"
+      POSTGRES_DB: "${POSTGRES_DB:-${DB_NAME:-olx_marketplace}}"
+    ports:
+      - "${POSTGRES_BIND:-127.0.0.1:5432}:5432"
     volumes:
       - postgres_data:/var/lib/postgresql/data
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER:-postgres} -d $${POSTGRES_DB:-olx_marketplace}"]
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER:-$${DB_USER:-postgres}} -d $${POSTGRES_DB:-$${DB_NAME:-olx_marketplace}}"]
       interval: 10s
       timeout: 5s
       retries: 5
@@ -50,11 +55,15 @@ services:
       dockerfile: ./infrastructure/docker/prod/Dockerfile.server
     restart: always
     depends_on:
+      postgres:
+        condition: service_healthy
       redis:
         condition: service_healthy
     env_file:
       - .env.production
     environment:
+      DATABASE_URL: "${DOCKER_DATABASE_URL:-${DATABASE_URL}}"
+      DIRECT_URL: "${DOCKER_DIRECT_URL:-${DIRECT_URL:-${DOCKER_DATABASE_URL:-${DATABASE_URL}}}}"
       REDIS_URL: "redis://redis:6379"
     expose:
       - "5000"
@@ -77,11 +86,15 @@ services:
     container_name: bharatmarket_workers
     restart: always
     depends_on:
+      postgres:
+        condition: service_healthy
       redis:
         condition: service_healthy
     env_file:
       - .env.production
     environment:
+      DATABASE_URL: "${DOCKER_DATABASE_URL:-${DATABASE_URL}}"
+      DIRECT_URL: "${DOCKER_DIRECT_URL:-${DIRECT_URL:-${DOCKER_DATABASE_URL:-${DATABASE_URL}}}}"
       REDIS_URL: "redis://redis:6379"
     volumes:
       - media_data:/data/olx-media
@@ -145,8 +158,8 @@ services:
       - client
       - admin
     ports:
-      - "0.0.0.0:80:80"
-      - "0.0.0.0:443:443"
+      - "${NGINX_HTTP_BIND:-127.0.0.1:18080}:80"
+      - "${NGINX_HTTPS_BIND:-127.0.0.1:18443}:443"
     volumes:
       - media_data:/data/olx-media:ro
       - certbot_data:/var/www/certbot:ro
