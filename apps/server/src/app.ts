@@ -20,7 +20,7 @@ import { authPlugin } from './plugins/auth.plugin';
 import { responseMetricsPlugin } from './plugins/response-metrics.plugin';
 import { env } from './config/env';
 import { checkDatabaseConnection } from './config/prisma';
-import { isRedisHealthy } from './config/redis';
+import { isRedisHealthy, isCacheRedisHealthy } from './config/redis';
 import { resolveUploadDir } from './integrations/storage/storage.adapter';
 
 // Modular Route Imports
@@ -247,9 +247,10 @@ export async function buildApp(): Promise<FastifyInstance> {
 
   // Load Balancer Readiness Probe: Validates database and cache readiness before routing traffic
   app.get('/ready', async (_request, reply) => {
-    const [dbHealthy, redisHealthy] = await Promise.all([
+    const [dbHealthy, redisHealthy, cacheRedisHealthy] = await Promise.all([
       checkDatabaseConnection(),
       isRedisHealthy(),
+      isCacheRedisHealthy(),
     ]);
 
     const isReady = dbHealthy;
@@ -257,6 +258,7 @@ export async function buildApp(): Promise<FastifyInstance> {
       status: isReady ? 'ready' : 'unhealthy',
       database: dbHealthy ? 'connected' : 'disconnected',
       redis: redisHealthy ? 'connected' : 'disconnected',
+      redisCache: cacheRedisHealthy ? 'connected' : 'disconnected',
       uptimeSeconds: Math.floor(process.uptime()),
     });
   });
@@ -265,9 +267,10 @@ export async function buildApp(): Promise<FastifyInstance> {
   await app.register(async (api) => {
     // Health Check
     api.get('/health', async (request, reply) => {
-      const [dbHealthy, redisHealthy] = await Promise.all([
+      const [dbHealthy, redisHealthy, cacheRedisHealthy] = await Promise.all([
         checkDatabaseConnection(),
         isRedisHealthy(),
+        isCacheRedisHealthy(),
       ]);
 
       const isHealthy = dbHealthy;
@@ -280,8 +283,10 @@ export async function buildApp(): Promise<FastifyInstance> {
           status: dbHealthy ? 'connected' : 'disconnected',
         },
         redis: {
-          type: 'Redis 7 (Docker)',
+          type: 'Redis 7 (Core + Cache)',
           status: redisHealthy ? 'connected' : 'disconnected',
+          core: redisHealthy ? 'connected' : 'disconnected',
+          cache: cacheRedisHealthy ? 'connected' : 'disconnected',
         },
       });
     });

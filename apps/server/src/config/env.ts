@@ -31,10 +31,19 @@ for (const dir of candidateDirs) {
 }
 dotenv.config();
 
-// Automatically sanitize accidental duplicate variable assignment like REDIS_URL="rediss://...
-if (process.env.REDIS_URL) {
-  process.env.REDIS_URL = process.env.REDIS_URL.replace(/^REDIS_URL\s*=\s*/i, '').replace(/^['"]|['"]$/g, '').trim();
+// Sanitize accidental duplicate variable assignment like REDIS_URL="rediss://..."
+function sanitizeRedisEnvVar(key: string): void {
+  const val = process.env[key];
+  if (val) {
+    process.env[key] = val.replace(new RegExp(`^${key}\\s*=\\s*`, 'i'), '').replace(/^['"]|['"]$/g, '').trim();
+  }
 }
+
+sanitizeRedisEnvVar('REDIS_URL');
+sanitizeRedisEnvVar('REDIS_CORE_URL');
+sanitizeRedisEnvVar('REDIS_CACHE_URL');
+sanitizeRedisEnvVar('CORE_REDIS_URL');
+sanitizeRedisEnvVar('CACHE_REDIS_URL');
 
 // Derive platform sub-paths automatically whenever APP_URL or SERVER_URL is provided in environment
 const rawAppUrl = (process.env.APP_URL || process.env.CLIENT_URL || process.env.SERVER_URL || '').replace(/\/+$/, '');
@@ -62,6 +71,11 @@ const envSchema = z
     COOKIE_DOMAIN: z.string().optional(),
     DATABASE_URL: z.string().min(1, 'DATABASE_URL is required'),
     REDIS_URL: z.string().default('redis://127.0.0.1:6379'),
+    REDIS_CORE_URL: z.string().optional(),
+    REDIS_CACHE_URL: z.string().optional(),
+    CORE_REDIS_URL: z.string().optional(),
+    CACHE_REDIS_URL: z.string().optional(),
+    FEED_EVENT_DEDUPE_TTL_SEC: z.string().transform(Number).default('180'),
     JWT_ACCESS_SECRET: z.string().min(10, 'JWT_ACCESS_SECRET must be at least 10 chars'),
     JWT_REFRESH_SECRET: z.string().min(10, 'JWT_REFRESH_SECRET must be at least 10 chars'),
     JWT_ACCESS_EXPIRES_IN: z.string().default('15m'),

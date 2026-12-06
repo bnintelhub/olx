@@ -17,13 +17,13 @@ export function startMediaWorker() {
   const storage = getStorageProvider();
   const concurrency = Math.min(4, Math.max(2, os.cpus().length));
 
-  // Dead Letter Queue for poison jobs
+  // Dead Letter Queue for poison jobs (bounded so Core Redis never fills unboundedly)
   const mediaDeadLetterQueue = new Queue('media-dead-letter', {
     connection,
     skipVersionCheck: true,
     defaultJobOptions: {
-      removeOnComplete: false,
-      removeOnFail: false,
+      removeOnComplete: { count: 2000, age: 30 * 24 * 3600 },
+      removeOnFail: { count: 2000, age: 30 * 24 * 3600 },
     },
   });
 

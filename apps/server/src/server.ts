@@ -6,7 +6,7 @@
 import { Server as SocketIOServer } from 'socket.io';
 import { buildApp } from './app';
 import { env } from './config/env';
-import { initRedis, redis } from './config/redis';
+import { initRedis, closeRedis, redis, cacheRedis } from './config/redis';
 import { checkDatabaseConnection, prisma } from './config/prisma';
 import { setupChatSocket } from './modules/chat/chat.socket';
 import { setupAdminMetricsSocket } from './modules/admin/admin.socket';
@@ -76,7 +76,8 @@ async function startServer() {
     console.log(`⚡ Real-Time Socket.IO: Activated`);
     console.log(`🐂 Background Jobs: BullMQ (Queue: otp-dispatch)`);
     console.log(`🗄️ Database: PostgreSQL 16 (${dbStatus ? 'Connected' : 'Pending'})`);
-    console.log(`⚡ Cache: Redis 7 (${redis.status === 'ready' || redis.status === 'connect' ? 'Connected' : 'Connecting'})`);
+    console.log(`⚡ Core Redis (noeviction): ${redis.status === 'ready' || redis.status === 'connect' ? 'Connected' : 'Connecting'}`);
+    console.log(`⚡ Cache Redis (evictable): ${cacheRedis.status === 'ready' || cacheRedis.status === 'connect' ? 'Connected' : 'Connecting'}`);
     console.log(`📱 SMS Gateway: ${env.SMS_PROVIDER} (Mock Code: ${env.MOCK_OTP_CODE})`);
     console.log(`======================================================\n`);
 
@@ -89,7 +90,7 @@ async function startServer() {
       await closeMediaQueues();
       await app.close();
       await prisma.$disconnect();
-      redis.disconnect();
+      closeRedis();
       process.exit(0);
     };
 

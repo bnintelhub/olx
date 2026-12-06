@@ -27,7 +27,10 @@ export const paymentFulfillmentQueue = new Queue<PaymentFulfillmentJobData>('pay
       count: 1000,
       age: 7 * 24 * 3600, // Keep telemetry for 7 days
     },
-    removeOnFail: false,
+    removeOnFail: {
+      count: 5000,
+      age: 30 * 24 * 3600,
+    },
   },
 });
 

@@ -2,6 +2,7 @@ import { Worker, Job, Queue } from 'bullmq';
 import Redis from 'ioredis';
 import { prisma } from '@olx/database';
 import { getRedisBullConnection } from '../config/env';
+import { getCacheRedisClient } from '../config/redis';
 
 type FeedEventType =
   | 'IMPRESSION'
@@ -92,6 +93,7 @@ async function processTrackEvents(events: FeedInteractionEvent[], redisClient: R
 
   // 4. Aggregate interest increments per (userId, categoryId)
   const touchedUsers = new Set<string>();
+  const recentViews: Array<{ userId: string; listingId: string }> = [];
   const interestDeltas = new Map<
     string,
     { userId: string; categoryId: string; delta: number; prices: number[]; locationId?: string }
@@ -100,6 +102,10 @@ async function processTrackEvents(events: FeedInteractionEvent[], redisClient: R
   for (const evt of events) {
     if (!evt.userId) continue;
     touchedUsers.add(evt.userId);
+
+    if (evt.listingId && (evt.eventType === 'VIEW' || evt.eventType === 'CLICK')) {
+      recentViews.push({ userId: evt.userId, listingId: evt.listingId });
+    }
 
     const adInfo = evt.listingId ? adMap.get(evt.listingId) : undefined;
     const catId = evt.categoryId || adInfo?.categoryId;
@@ -117,24 +123,20 @@ async function processTrackEvents(events: FeedInteractionEvent[], redisClient: R
     if (adInfo?.price && adInfo.price > 0) existing.prices.push(adInfo.price);
     if (adInfo?.locationId) existing.locationId = adInfo.locationId;
     interestDeltas.set(key, existing);
-
-    // Track recent viewed listings in Redis (bounded list of 30)
-    if (evt.listingId && (evt.eventType === 'VIEW' || evt.eventType === 'CLICK')) {
-      const recentKey = `recent:user:${evt.userId}`;
-      await redisClient
-        .pipeline()
-        .lpush(recentKey, evt.listingId)
-        .ltrim(recentKey, 0, 29)
-        .expire(recentKey, 86400 * 7)
-        .exec()
-        .catch(() => {});
-    }
   }
 
+  // Batch fetch existing user interests to avoid N+1 findUnique calls
+  const existingInterests = touchedUsers.size > 0
+    ? await prisma.userInterest.findMany({
+        where: { userId: { in: Array.from(touchedUsers) } },
+      })
+    : [];
+  const existingInterestMap = new Map(
+    existingInterests.map((row) => [`${row.userId}:${row.categoryId}`, row])
+  );
+
   for (const entry of interestDeltas.values()) {
-    const existing = await prisma.userInterest.findUnique({
-      where: { userId_categoryId: { userId: entry.userId, categoryId: entry.categoryId } },
-    });
+    const existing = existingInterestMap.get(`${entry.userId}:${entry.categoryId}`);
     const decayedPrev = existing ? existing.interestScore * 0.96 : 0;
     const newScore = Math.min(100, decayedPrev + entry.delta);
 
@@ -177,16 +179,49 @@ async function processTrackEvents(events: FeedInteractionEvent[], redisClient: R
     });
   }
 
-  // Refresh cached interest profile & invalidate stale feed cache for touched users
-  for (const uid of touchedUsers) {
-    const interests = await prisma.userInterest.findMany({
-      where: { userId: uid },
-      orderBy: { interestScore: 'desc' },
-      take: 10,
-      select: { categoryId: true, interestScore: true, avgPriceMin: true, avgPriceMax: true, preferredLocationId: true },
-    });
-    await redisClient.set(`interest:user:${uid}`, JSON.stringify(interests), 'EX', 1800).catch(() => {});
-    await redisClient.del(`feed:user:${uid}`).catch(() => {});
+  // Refresh cached interest profile, recent views, and bump feed version in a single Cache Redis pipeline
+  if (touchedUsers.size > 0 || recentViews.length > 0) {
+    const cachePipeline = redisClient.pipeline();
+
+    for (const rv of recentViews) {
+      const recentKey = `recent:user:${rv.userId}`;
+      cachePipeline.lpush(recentKey, rv.listingId);
+      cachePipeline.ltrim(recentKey, 0, 29);
+      cachePipeline.expire(recentKey, 86400 * 7);
+    }
+
+    if (touchedUsers.size > 0) {
+      const allUpdatedInterests = await prisma.userInterest.findMany({
+        where: { userId: { in: Array.from(touchedUsers) } },
+        orderBy: { interestScore: 'desc' },
+        select: {
+          userId: true,
+          categoryId: true,
+          interestScore: true,
+          avgPriceMin: true,
+          avgPriceMax: true,
+          preferredLocationId: true,
+        },
+      });
+
+      const byUser = new Map<string, typeof allUpdatedInterests>();
+      for (const row of allUpdatedInterests) {
+        const list = byUser.get(row.userId) || [];
+        if (list.length < 10) {
+          list.push(row);
+          byUser.set(row.userId, list);
+        }
+      }
+
+      for (const uid of touchedUsers) {
+        const interests = (byUser.get(uid) || []).map(({ userId: _u, ...rest }) => rest);
+        cachePipeline.set(`interest:user:${uid}`, JSON.stringify(interests), 'EX', 1800);
+        cachePipeline.incr(`feed:ver:${uid}`);
+        cachePipeline.expire(`feed:ver:${uid}`, 180);
+      }
+    }
+
+    await cachePipeline.exec().catch(() => {});
   }
 }
 
@@ -251,21 +286,27 @@ async function processRefreshUserCandidates(userId: string, redisClient: Redis) 
     prisma.recommendationCandidate.createMany({ data: scored, skipDuplicates: true }),
   ]);
 
-  const compact = scored
-    .sort((a, b) => b.score - a.score)
-    .map((s) => ({ id: s.listingId, score: s.score }));
-  await redisClient.set(`feed:user:${userId}`, JSON.stringify(compact), 'EX', 120).catch(() => {});
+  // Bump user feed epoch in Cache Redis so next home feed read incorporates refreshed candidates
+  await redisClient
+    .pipeline()
+    .incr(`feed:ver:${userId}`)
+    .expire(`feed:ver:${userId}`, 180)
+    .exec()
+    .catch(() => {});
 }
 
 export function startFeedWorker() {
   const connection = getRedisBullConnection();
-  const redisClient = new Redis(connection);
-  const concurrency = Math.max(1, Math.min(4, Number(process.env.FEED_WORKER_CONCURRENCY) || 2));
+  const cacheRedisClient = getCacheRedisClient();
+  const concurrency = Math.max(1, Math.min(8, Number(process.env.FEED_WORKER_CONCURRENCY) || 4));
 
   const dlq = new Queue('feed-events-dlq', {
     connection,
     skipVersionCheck: true,
-    defaultJobOptions: { removeOnComplete: false, removeOnFail: false },
+    defaultJobOptions: {
+      removeOnComplete: { count: 2000, age: 7 * 86400 },
+      removeOnFail: { count: 2000, age: 7 * 86400 },
+    },
   });
   dlq.on('error', () => {});
 
@@ -274,9 +315,9 @@ export function startFeedWorker() {
     async (job: Job<FeedJobData>) => {
       try {
         if (job.data.type === 'TRACK_EVENTS') {
-          await processTrackEvents(job.data.events, redisClient);
+          await processTrackEvents(job.data.events, cacheRedisClient);
         } else if (job.data.type === 'REFRESH_USER_CANDIDATES') {
-          await processRefreshUserCandidates(job.data.userId, redisClient);
+          await processRefreshUserCandidates(job.data.userId, cacheRedisClient);
         }
       } catch (err: any) {
         if (job.attemptsMade + 1 >= (job.opts.attempts || 3)) {
@@ -317,7 +358,6 @@ export function startFeedWorker() {
       clearInterval(cleanupTimer);
       await worker.close();
       await dlq.close().catch(() => {});
-      await redisClient.quit().catch(() => {});
     },
   };
 }

@@ -5,7 +5,7 @@ import { env } from '../../config/env';
 import { AppError } from '../../shared/errors/app-error';
 import { AdStatus, PaymentStatus, Prisma, UserRole } from '@prisma/client';
 import { HashUtil } from '../../shared/utils/hash.util';
-import { redis, delCache, setCache } from '../../config/redis';
+import { redis, delCache, setCoreState, delCoreState } from '../../config/redis';
 import { ListingsDeleteService } from '../listings/listings.delete.service';
 import { formatAdImages } from '../listings/listings.service';
 
@@ -1102,11 +1102,11 @@ export class AdminService {
     await delCache(`user:${user.id}`);
 
     if (newStatus === 'SUSPENDED') {
-      // Set blacklist flag for 30 days to immediately block all in-flight access tokens
-      await setCache(`user:${user.id}:suspended`, 'true', 30 * 24 * 60 * 60);
+      // Set blacklist flag for 30 days in Core Redis (noeviction) to block in-flight access tokens
+      await setCoreState(`user:${user.id}:suspended`, 'true', 30 * 24 * 60 * 60);
     } else {
       // Remove blacklist flag when reactivated
-      await delCache(`user:${user.id}:suspended`);
+      await delCoreState(`user:${user.id}:suspended`);
     }
 
     // 9. Check for Self-Suspension

@@ -46,7 +46,10 @@ export const mediaQueue = new Queue<MediaProcessJobData>('media-process', {
       count: 1000,
       age: 24 * 3600, // Keep completed job telemetry for 24h
     },
-    removeOnFail: false, // Keep in Redis until dead-letter processing
+    removeOnFail: {
+      count: 2000,
+      age: 7 * 24 * 3600,
+    },
   },
 });
 
@@ -59,8 +62,8 @@ export const mediaDeadLetterQueue = new Queue<MediaDeadLetterJobData>('media-dea
   connection,
   skipVersionCheck: true,
   defaultJobOptions: {
-    removeOnComplete: false,
-    removeOnFail: false,
+    removeOnComplete: { count: 2000, age: 30 * 24 * 3600 },
+    removeOnFail: { count: 2000, age: 30 * 24 * 3600 },
   },
 });
 

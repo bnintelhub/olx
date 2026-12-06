@@ -25,18 +25,71 @@ services:
       - bharatmarket_net
 
   # ========================================================
-  # Redis 7 In-Memory Cache & Session Store
+  # Core Redis 7 (BullMQ Queues, Sessions, PubSub - noeviction)
   # ========================================================
-  redis:
+  redis-core:
     image: redis:7-alpine
-    container_name: bharatmarket_redis
+    container_name: bharatmarket_redis_core
     restart: unless-stopped
+    command:
+      - redis-server
+      - --appendonly
+      - "yes"
+      - --maxmemory
+      - "${CORE_REDIS_MAXMEMORY:-256mb}"
+      - --maxmemory-policy
+      - noeviction
+      - --maxclients
+      - "2000"
+      - --client-output-buffer-limit
+      - pubsub
+      - 32mb
+      - 8mb
+      - "60"
+    mem_limit: ${CORE_REDIS_MEM_LIMIT:-384m}
+    memswap_limit: ${CORE_REDIS_MEM_LIMIT:-384m}
     env_file:
       - .env.development
     ports:
-      - "127.0.0.1:6379:6379"
+      - "127.0.0.1:${REDIS_PORT:-6379}:6379"
     volumes:
       - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+    networks:
+      bharatmarket_net:
+        aliases:
+          - redis
+          - redis-core
+
+  # ========================================================
+  # Cache Redis 7 (Search, Feeds, Listings, Event Dedupe - allkeys-lfu)
+  # ========================================================
+  redis-cache:
+    image: redis:7-alpine
+    container_name: bharatmarket_redis_cache
+    restart: unless-stopped
+    command:
+      - redis-server
+      - --save
+      - ""
+      - --appendonly
+      - "no"
+      - --maxmemory
+      - "${CACHE_REDIS_MAXMEMORY:-512mb}"
+      - --maxmemory-policy
+      - "${CACHE_REDIS_POLICY:-allkeys-lfu}"
+      - --maxclients
+      - "2000"
+    mem_limit: ${CACHE_REDIS_MEM_LIMIT:-640m}
+    memswap_limit: ${CACHE_REDIS_MEM_LIMIT:-640m}
+    env_file:
+      - .env.development
+    ports:
+      - "127.0.0.1:${REDIS_CACHE_PORT:-6380}:6379"
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
       interval: 5s
@@ -52,7 +105,8 @@ services:
     ports:
       - "8001:5540"
     depends_on:
-      - redis
+      - redis-core
+      - redis-cache
     networks:
       - bharatmarket_net
 
@@ -68,13 +122,19 @@ services:
     depends_on:
       postgres:
         condition: service_healthy
-      redis:
+      redis-core:
+        condition: service_healthy
+      redis-cache:
         condition: service_healthy
     env_file:
       - .env.development
     environment:
       DATABASE_URL: "postgresql://${DB_USER:-postgres}:${DB_PASSWORD:-postgres}@postgres:5432/${DB_NAME:-olx_marketplace}?schema=public"
-      REDIS_URL: "redis://redis:6379"
+      REDIS_URL: "redis://redis-core:6379"
+      REDIS_CORE_URL: "redis://redis-core:6379"
+      REDIS_CACHE_URL: "redis://redis-cache:6379"
+      CORE_REDIS_URL: "redis://redis-core:6379"
+      CACHE_REDIS_URL: "redis://redis-cache:6379"
     ports:
       - "5000:5000"
     volumes:
@@ -102,13 +162,19 @@ services:
     depends_on:
       postgres:
         condition: service_healthy
-      redis:
+      redis-core:
+        condition: service_healthy
+      redis-cache:
         condition: service_healthy
     env_file:
       - .env.development
     environment:
       DATABASE_URL: "postgresql://${DB_USER:-postgres}:${DB_PASSWORD:-postgres}@postgres:5432/${DB_NAME:-olx_marketplace}?schema=public"
-      REDIS_URL: "redis://redis:6379"
+      REDIS_URL: "redis://redis-core:6379"
+      REDIS_CORE_URL: "redis://redis-core:6379"
+      REDIS_CACHE_URL: "redis://redis-cache:6379"
+      CORE_REDIS_URL: "redis://redis-core:6379"
+      CACHE_REDIS_URL: "redis://redis-cache:6379"
     volumes:
       - ./apps/workers/src:/app/apps/workers/src
       - ./apps/workers/gen-lang-client-0067863163-firebase-adminsdk-fbsvc-3a9115427b.json:/app/apps/workers/gen-lang-client-0067863163-firebase-adminsdk-fbsvc-3a9115427b.json:ro

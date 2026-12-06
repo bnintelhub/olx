@@ -15,6 +15,9 @@ services:
       POSTGRES_DB: "${POSTGRES_DB:-${DB_NAME:-olx_marketplace}}"
     ports:
       - "${POSTGRES_BIND:-127.0.0.1:5432}:5432"
+    mem_limit: ${POSTGRES_MEM_LIMIT:-1g}
+    memswap_limit: ${POSTGRES_MEM_LIMIT:-1g}
+    mem_reservation: ${POSTGRES_MEM_RESERVATION:-256m}
     volumes:
       - postgres_data:/var/lib/postgresql/data
     healthcheck:
@@ -26,17 +29,79 @@ services:
       - bharatmarket_net
 
   # ========================================================
-  # Redis 7 In-Memory Cache & Session Store (AOF Persistence)
+  # Core Redis 7 (BullMQ Queues, Auth Sessions, PubSub, Locks - NEVER EVICTS)
   # ========================================================
-  redis:
+  redis-core:
     image: redis:7-alpine
-    container_name: bharatmarket_redis
+    container_name: bharatmarket_redis_core
     restart: always
-    command: redis-server --appendonly yes --maxmemory 512mb --maxmemory-policy noeviction
+    command:
+      - redis-server
+      - --appendonly
+      - "yes"
+      - --appendfsync
+      - everysec
+      - --aof-use-rdb-preamble
+      - "yes"
+      - --maxmemory
+      - "${CORE_REDIS_MAXMEMORY:-256mb}"
+      - --maxmemory-policy
+      - noeviction
+      - --maxclients
+      - "2000"
+      - --tcp-backlog
+      - "511"
+      - --client-output-buffer-limit
+      - pubsub
+      - 32mb
+      - 8mb
+      - "60"
+    mem_limit: ${CORE_REDIS_MEM_LIMIT:-384m}
+    memswap_limit: ${CORE_REDIS_MEM_LIMIT:-384m}
+    mem_reservation: ${CORE_REDIS_MEM_RESERVATION:-128m}
+    cpus: "${CORE_REDIS_CPUS:-0.50}"
     env_file:
       - .env.production
     volumes:
       - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      bharatmarket_net:
+        aliases:
+          - redis
+          - redis-core
+
+  # ========================================================
+  # Cache Redis 7 (Search, Feeds, Listings, 1M Event Dedupe - Evictable, No Disk Fork)
+  # ========================================================
+  redis-cache:
+    image: redis:7-alpine
+    container_name: bharatmarket_redis_cache
+    restart: always
+    command:
+      - redis-server
+      - --save
+      - ""
+      - --appendonly
+      - "no"
+      - --maxmemory
+      - "${CACHE_REDIS_MAXMEMORY:-512mb}"
+      - --maxmemory-policy
+      - "${CACHE_REDIS_POLICY:-allkeys-lfu}"
+      - --maxclients
+      - "2000"
+      - --tcp-backlog
+      - "511"
+    mem_limit: ${CACHE_REDIS_MEM_LIMIT:-640m}
+    memswap_limit: ${CACHE_REDIS_MEM_LIMIT:-640m}
+    mem_reservation: ${CACHE_REDIS_MEM_RESERVATION:-256m}
+    cpus: "${CACHE_REDIS_CPUS:-0.50}"
+    env_file:
+      - .env.production
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
       interval: 10s
@@ -54,17 +119,27 @@ services:
       context: .
       dockerfile: ./infrastructure/docker/prod/Dockerfile.server
     restart: always
+    mem_limit: ${SERVER_MEM_LIMIT:-1g}
+    memswap_limit: ${SERVER_MEM_LIMIT:-1g}
+    mem_reservation: ${SERVER_MEM_RESERVATION:-256m}
     depends_on:
       postgres:
         condition: service_healthy
-      redis:
+      redis-core:
+        condition: service_healthy
+      redis-cache:
         condition: service_healthy
     env_file:
       - .env.production
     environment:
       DATABASE_URL: "${DOCKER_DATABASE_URL:-${DATABASE_URL}}"
       DIRECT_URL: "${DOCKER_DIRECT_URL:-${DIRECT_URL:-${DOCKER_DATABASE_URL:-${DATABASE_URL}}}}"
-      REDIS_URL: "redis://redis:6379"
+      REDIS_URL: "redis://redis-core:6379"
+      REDIS_CORE_URL: "redis://redis-core:6379"
+      REDIS_CACHE_URL: "redis://redis-cache:6379"
+      CORE_REDIS_URL: "redis://redis-core:6379"
+      CACHE_REDIS_URL: "redis://redis-cache:6379"
+      NODE_OPTIONS: "--max-old-space-size=${SERVER_MAX_OLD_SPACE_MB:-768}"
     expose:
       - "5000"
     volumes:
@@ -85,17 +160,27 @@ services:
       dockerfile: ./infrastructure/docker/prod/Dockerfile.worker
     container_name: bharatmarket_workers
     restart: always
+    mem_limit: ${WORKERS_MEM_LIMIT:-1g}
+    memswap_limit: ${WORKERS_MEM_LIMIT:-1g}
+    mem_reservation: ${WORKERS_MEM_RESERVATION:-256m}
     depends_on:
       postgres:
         condition: service_healthy
-      redis:
+      redis-core:
+        condition: service_healthy
+      redis-cache:
         condition: service_healthy
     env_file:
       - .env.production
     environment:
       DATABASE_URL: "${DOCKER_DATABASE_URL:-${DATABASE_URL}}"
       DIRECT_URL: "${DOCKER_DIRECT_URL:-${DIRECT_URL:-${DOCKER_DATABASE_URL:-${DATABASE_URL}}}}"
-      REDIS_URL: "redis://redis:6379"
+      REDIS_URL: "redis://redis-core:6379"
+      REDIS_CORE_URL: "redis://redis-core:6379"
+      REDIS_CACHE_URL: "redis://redis-cache:6379"
+      CORE_REDIS_URL: "redis://redis-core:6379"
+      CACHE_REDIS_URL: "redis://redis-cache:6379"
+      NODE_OPTIONS: "--max-old-space-size=${WORKERS_MAX_OLD_SPACE_MB:-768}"
     volumes:
       - media_data:/data/olx-media
     networks:
@@ -112,6 +197,8 @@ services:
         VITE_ADMIN_URL: /admin
     container_name: bharatmarket_client
     restart: always
+    mem_limit: ${CLIENT_MEM_LIMIT:-128m}
+    memswap_limit: ${CLIENT_MEM_LIMIT:-128m}
     depends_on:
       - server
     expose:
@@ -134,6 +221,8 @@ services:
         VITE_ADMIN_URL: /admin
     container_name: bharatmarket_admin
     restart: always
+    mem_limit: ${ADMIN_MEM_LIMIT:-128m}
+    memswap_limit: ${ADMIN_MEM_LIMIT:-128m}
     depends_on:
       - server
     expose:
@@ -153,6 +242,8 @@ services:
       dockerfile: ./infrastructure/docker/prod/Dockerfile.nginx
     container_name: bharatmarket_nginx
     restart: always
+    mem_limit: ${NGINX_MEM_LIMIT:-256m}
+    memswap_limit: ${NGINX_MEM_LIMIT:-256m}
     depends_on:
       - server
       - client

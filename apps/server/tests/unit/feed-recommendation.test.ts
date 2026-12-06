@@ -143,28 +143,70 @@ describe('Phase 1 Feed & Recommendation System', () => {
   });
 
   describe('3. Event Ingestion Idempotency & Security', () => {
-    it('validates listings and ignores duplicate eventIds via Redis NX lock', async () => {
+    it('validates listings and ignores duplicate eventIds via pipelined Cache Redis NX lock', async () => {
       vi.spyOn(prisma.ad, 'findMany').mockResolvedValue([
         { id: 'ad-1', categoryId: 'cat-1' } as any,
       ]);
       const dispatchSpy = vi.spyOn(feedJob, 'dispatchFeedEventsJob').mockResolvedValue('job-1');
+      vi.spyOn(feedJob, 'isFeedQueueBackpressured').mockResolvedValue(false);
 
       const seen = new Set<string>();
-      (redisConfig.redis as any).status = 'ready';
-      vi.spyOn(redisConfig.redis, 'set').mockImplementation(async (key: any) => {
-        if (seen.has(String(key))) return null;
-        seen.add(String(key));
-        return 'OK';
+      vi.spyOn(redisConfig, 'isCacheRedisReady').mockReturnValue(true);
+      vi.spyOn(redisConfig.cacheRedis, 'pipeline').mockImplementation(() => {
+        const ops: string[] = [];
+        const chain: any = {
+          set: (key: string) => {
+            ops.push(key);
+            return chain;
+          },
+          exec: async () =>
+            ops.map((key) => {
+              if (seen.has(key)) return [null, null];
+              seen.add(key);
+              return [null, 'OK'];
+            }),
+        };
+        return chain;
       });
 
-      const res = await FeedEventsService.ingest('user-1', 'sess-1', [
+      // Same-batch duplicate + cross-request duplicate via Cache Redis pipeline
+      const res1 = await FeedEventsService.ingest('user-1', 'sess-1', [
         { eventId: 'evt-unique-1', eventType: 'VIEW', listingId: 'ad-1' },
         { eventId: 'evt-unique-1', eventType: 'VIEW', listingId: 'ad-1' },
       ]);
 
-      expect(res.accepted).toBe(1);
-      expect(res.duplicates).toBe(1);
+      expect(res1.accepted).toBe(1);
+      expect(res1.duplicates).toBe(1);
       expect(dispatchSpy).toHaveBeenCalledTimes(1);
+
+      const res2 = await FeedEventsService.ingest('user-1', 'sess-1', [
+        { eventId: 'evt-unique-1', eventType: 'VIEW', listingId: 'ad-1' },
+      ]);
+      expect(res2.accepted).toBe(0);
+      expect(res2.duplicates).toBe(1);
+    });
+
+    it('sheds low-priority IMPRESSION bursts during Core queue backpressure while keeping VIEW events', async () => {
+      vi.spyOn(prisma.ad, 'findMany').mockResolvedValue([
+        { id: 'ad-1', categoryId: 'cat-1' } as any,
+      ]);
+      const dispatchSpy = vi.spyOn(feedJob, 'dispatchFeedEventsJob').mockResolvedValue('job-1');
+      vi.spyOn(feedJob, 'isFeedQueueBackpressured').mockResolvedValue(true);
+      vi.spyOn(redisConfig, 'isCacheRedisReady').mockReturnValue(false);
+      const createManySpy = vi.spyOn(prisma.userInteraction, 'createMany').mockResolvedValue({ count: 1 } as any);
+
+      await FeedEventsService.ingest('user-1', 'sess-1', [
+        { eventId: 'evt-imp-1', eventType: 'IMPRESSION', listingId: 'ad-1' },
+        { eventId: 'evt-view-1', eventType: 'VIEW', listingId: 'ad-1' },
+      ]);
+
+      expect(dispatchSpy).not.toHaveBeenCalled();
+      expect(createManySpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: [expect.objectContaining({ eventId: 'evt-view-1', eventType: 'VIEW' })],
+          skipDuplicates: true,
+        })
+      );
     });
   });
 

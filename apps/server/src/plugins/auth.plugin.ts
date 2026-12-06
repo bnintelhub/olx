@@ -6,7 +6,7 @@ import { env } from '../config/env';
 import { prisma } from '../config/prisma';
 import { AppError } from '../shared/errors/app-error';
 import { AuthUser } from '../shared/types/common.types';
-import { getCache, setCache } from '../config/redis';
+import { getCache, setCache, getCoreState, setCoreState } from '../config/redis';
 import {
   Permission,
   AccountCapability,
@@ -81,7 +81,7 @@ export const authPlugin = fp(async (fastify: FastifyInstance) => {
 
     try {
       // Immediate blacklist check: blocks in-flight access tokens immediately if staff ID compromised/suspended
-      const isSuspended = await getCache<string>(`user:${decoded.userId}:suspended`);
+      const isSuspended = await getCoreState<string>(`user:${decoded.userId}:suspended`);
       if (isSuspended) {
         throw new AppError(401, 'ACCOUNT_SUSPENDED', 'Account has been suspended. Please contact system administrator.');
       }
@@ -109,7 +109,7 @@ export const authPlugin = fp(async (fastify: FastifyInstance) => {
 
         if (!user || user.status !== 'ACTIVE') {
           if (user?.status === 'SUSPENDED') {
-            await setCache(`user:${decoded.userId}:suspended`, 'true', 30 * 24 * 60 * 60);
+            await setCoreState(`user:${decoded.userId}:suspended`, 'true', 30 * 24 * 60 * 60);
           }
           throw new AppError(401, 'ACCOUNT_SUSPENDED', 'User account is inactive or suspended');
         }

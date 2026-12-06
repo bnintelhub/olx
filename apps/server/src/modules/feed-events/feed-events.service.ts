@@ -1,8 +1,11 @@
+import crypto from 'crypto';
 import { prisma } from '../../config/prisma';
-import { redis } from '../../config/redis';
+import { env } from '../../config/env';
+import { cacheRedis, isCacheRedisReady } from '../../config/redis';
 import {
   dispatchFeedEventsJob,
   FeedInteractionEventPayload,
+  isFeedQueueBackpressured,
 } from '../../jobs/feed.job';
 import { SingleEventInput } from './feed-events.schema';
 
@@ -16,17 +19,21 @@ const DEDUPE_WINDOW_SEC: Record<string, number> = {
   CHAT: 5,
 };
 
+function shortHash(input: string): string {
+  return crypto.createHash('sha1').update(input).digest('base64url').slice(0, 16);
+}
+
 export class FeedEventsService {
   /**
    * Validates, deduplicates, and enqueues interaction events asynchronously.
-   * Never trusts client-supplied user_id; always uses authenticated userId or null.
+   * Uses a single pipelined Cache Redis round-trip per batch and Core queue backpressure.
    */
   static async ingest(
     authUserId: string | null,
     headerSessionId: string | null,
     items: SingleEventInput[]
   ): Promise<{ accepted: number; duplicates: number }> {
-    const validEvents: FeedInteractionEventPayload[] = [];
+    const candidateEvents: FeedInteractionEventPayload[] = [];
     let duplicates = 0;
 
     // Validate listingIds in a single batched query if any are present
@@ -43,44 +50,47 @@ export class FeedEventsService {
     }
 
     const nowIso = new Date().toISOString();
+    const batchSeenIds = new Set<string>();
+    const batchSeenThrottles = new Set<string>();
+    const dedupeSpecs: Array<{ idKey: string; throttleKey?: string; throttleTtl: number }> = [];
 
     for (const item of items) {
       if (item.listingId && !validListingMap.has(item.listingId)) {
         continue;
       }
 
+      if (batchSeenIds.has(item.eventId)) {
+        duplicates++;
+        continue;
+      }
+      batchSeenIds.add(item.eventId);
+
       const actorKey = authUserId || item.sessionId || headerSessionId || 'anon';
-      const isRedisReady = (redis as any).status === 'ready';
+      let throttleKey: string | undefined;
+      let throttleTtl = 10;
 
-      // Atomic Redis anti-inflation & duplicate-event guard
-      if (isRedisReady) {
-        try {
-          const idKey = `evt:id:${item.eventId}`;
-          const setOk = await redis.set(idKey, '1', 'EX', 3600, 'NX');
-          if (!setOk) {
-            duplicates++;
-            continue;
-          }
-
-          if (item.listingId) {
-            const ttl = DEDUPE_WINDOW_SEC[item.eventType] || 10;
-            const throttleKey = `evt:throttle:${actorKey}:${item.eventType}:${item.listingId}`;
-            const throttleOk = await redis.set(throttleKey, '1', 'EX', ttl, 'NX');
-            if (!throttleOk) {
-              duplicates++;
-              continue;
-            }
-          }
-        } catch {
-          // Graceful degradation: continue to DB unique eventId constraint if Redis fails
+      if (item.listingId) {
+        throttleTtl = DEDUPE_WINDOW_SEC[item.eventType] || 10;
+        const rawThrottle = `${actorKey}:${item.eventType}:${item.listingId}`;
+        if (batchSeenThrottles.has(rawThrottle)) {
+          duplicates++;
+          continue;
         }
+        batchSeenThrottles.add(rawThrottle);
+        throttleKey = `e:t:${shortHash(rawThrottle)}`;
       }
 
       const resolvedCategoryId =
         item.categoryId ||
         (item.listingId ? validListingMap.get(item.listingId) || null : null);
 
-      validEvents.push({
+      dedupeSpecs.push({
+        idKey: `e:i:${shortHash(item.eventId)}`,
+        throttleKey,
+        throttleTtl,
+      });
+
+      candidateEvents.push({
         eventId: item.eventId,
         userId: authUserId,
         sessionId: item.sessionId || headerSessionId || null,
@@ -94,25 +104,78 @@ export class FeedEventsService {
       });
     }
 
-    if (validEvents.length > 0) {
+    let validEvents = candidateEvents;
+    const dedupeTtl = Math.max(30, env.FEED_EVENT_DEDUPE_TTL_SEC || 180);
+
+    // Single pipelined dedupe + throttle check on evictable Cache Redis (DB unique constraint is long-tail backstop)
+    if (candidateEvents.length > 0 && isCacheRedisReady()) {
       try {
-        await dispatchFeedEventsJob(validEvents);
+        const pipeline = cacheRedis.pipeline();
+        const opMap: Array<{ idx: number; hasThrottle: boolean }> = [];
+
+        dedupeSpecs.forEach((spec, idx) => {
+          pipeline.set(spec.idKey, '1', 'EX', dedupeTtl, 'NX');
+          if (spec.throttleKey) {
+            pipeline.set(spec.throttleKey, '1', 'EX', spec.throttleTtl, 'NX');
+            opMap.push({ idx, hasThrottle: true });
+          } else {
+            opMap.push({ idx, hasThrottle: false });
+          }
+        });
+
+        const replies = await pipeline.exec();
+        if (replies) {
+          const filtered: FeedInteractionEventPayload[] = [];
+          let cursor = 0;
+
+          for (const entry of opMap) {
+            const idReply = replies[cursor++];
+            const throttleReply = entry.hasThrottle ? replies[cursor++] : null;
+            const idOk = !idReply?.[0] && Boolean(idReply?.[1]);
+            const throttleOk = !entry.hasThrottle || (!throttleReply?.[0] && Boolean(throttleReply?.[1]));
+
+            if (idOk && throttleOk) {
+              filtered.push(candidateEvents[entry.idx]);
+            } else {
+              duplicates++;
+            }
+          }
+          validEvents = filtered;
+        }
       } catch {
-        // Fallback: safe idempotent DB write if queue is temporarily unavailable
-        await prisma.userInteraction
-          .createMany({
-            data: validEvents.map((e) => ({
-              eventId: e.eventId,
-              userId: e.userId,
-              sessionId: e.sessionId,
-              listingId: e.listingId,
-              categoryId: e.categoryId,
-              eventType: e.eventType,
-              metadata: e.metadata as any,
-            })),
-            skipDuplicates: true,
-          })
-          .catch(() => {});
+        // Graceful degradation: proceed with batch-deduped events; DB unique eventId guards duplicates
+      }
+    }
+
+    if (validEvents.length > 0) {
+      const backpressured = await isFeedQueueBackpressured();
+      // Under extreme burst pressure, shed low-priority IMPRESSION writes to protect Core Redis noeviction headroom
+      const eventsToPersist = backpressured
+        ? validEvents.filter((e) => e.eventType !== 'IMPRESSION')
+        : validEvents;
+
+      if (eventsToPersist.length > 0) {
+        try {
+          if (backpressured) {
+            throw new Error('Feed queue backpressured');
+          }
+          await dispatchFeedEventsJob(eventsToPersist);
+        } catch {
+          await prisma.userInteraction
+            .createMany({
+              data: eventsToPersist.map((e) => ({
+                eventId: e.eventId,
+                userId: e.userId,
+                sessionId: e.sessionId,
+                listingId: e.listingId,
+                categoryId: e.categoryId,
+                eventType: e.eventType,
+                metadata: e.metadata as any,
+              })),
+              skipDuplicates: true,
+            })
+            .catch(() => {});
+        }
       }
     }
 

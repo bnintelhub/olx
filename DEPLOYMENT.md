@@ -13,7 +13,8 @@ BharatMarket runs on a containerized stack orchestrated via **Docker Compose** (
 - **Background Workers (`workers`)**: BullMQ worker service processing Sharp WebP image variants, OTP dispatches, push notifications, and Phase 1 Feed/Recommendation events.
 - **Client Web App (`client`)**: Production React 18 SPA served via Nginx.
 - **Admin Portal (`admin`)**: Production React 18 Admin Operations portal served via Nginx at `/admin/`.
-- **Redis 7 (`redis`)**: In-memory cache, BullMQ queue store, and Socket.IO cluster adapter configured with `--appendonly yes --maxmemory 512mb --maxmemory-policy noeviction` so queued jobs and pub/sub messages are never silently evicted.
+- **Redis Core (`redis-core`)**: Durable Redis 7 instance configured with `--appendonly yes --maxmemory 256mb --maxmemory-policy noeviction` (container cap `384m`) for BullMQ queues, Socket.IO pub/sub, auth refresh tokens, suspension blacklists, OTP cooldowns, rate limiting, and payment locks so critical operations are never evicted.
+- **Redis Cache (`redis-cache`)**: Dedicated evictable Redis 7 cache instance configured with `--save "" --appendonly no --maxmemory 512mb --maxmemory-policy allkeys-lfu` (container cap `640m`) for search results, feeds, listing details, categories, locations, and 1M-scale event deduplication without disk fork spikes or OOM impact on core services or co-hosted servers.
 - **PostgreSQL 16 (`postgres`)**: Containerized PostgreSQL 16 service (`bharatmarket_postgres`, bound on `127.0.0.1:5432` by default for host backups/migrations). Use `DOCKER_DATABASE_URL` when `.env.production` sets `127.0.0.1:5432` for host commands while containers connect over `@postgres:5432`.
 
 ---

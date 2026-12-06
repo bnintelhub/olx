@@ -1,3 +1,4 @@
+import crypto from 'crypto';
 import { FastifyRequest } from 'fastify';
 import { performance } from 'perf_hooks';
 import { prisma } from '../../config/prisma';
@@ -52,25 +53,29 @@ export class SearchService {
     const { cleanQuery, tokenGroups, inferredMaxPrice, inferredMinPrice } = parseSearchQuery(params.q);
     const effectiveSort = params.sort || (cleanQuery ? 'relevance' : 'newest');
 
-    // Cache key for search feeds to absorb traffic spikes and protect database
-    const cacheKey = `search:feed:${JSON.stringify({
-      cur: cursor || '',
-      p: cursor ? 0 : page,
+    const isCacheablePage = !cursor && page <= 5;
+    const roundedLat = params.latitude != null ? Number(params.latitude.toFixed(2)) : undefined;
+    const roundedLng = params.longitude != null ? Number(params.longitude.toFixed(2)) : undefined;
+
+    // Compact deterministic SHA-1 key avoids long JSON key names & ~1km geo grid limits cardinality
+    const searchSignature = JSON.stringify({
+      p: page,
       l: limit,
-      q: params.q?.trim() || '',
+      q: params.q?.trim().toLowerCase() || '',
       c: params.categoryId || params.categorySlug || '',
       loc: params.locationId || params.citySlug || '',
-      lat: params.latitude,
-      lng: params.longitude,
+      lat: roundedLat,
+      lng: roundedLng,
       r: params.radiusKm,
       s: effectiveSort,
       min: params.minPrice ?? inferredMinPrice,
       max: params.maxPrice ?? inferredMaxPrice,
       attrs: params.attributes || {},
-    })}`;
+    });
+    const cacheKey = `search:feed:${crypto.createHash('sha1').update(searchSignature).digest('base64url').slice(0, 16)}`;
 
     const tRedisStart = performance.now();
-    const cachedResult = await getCache<any>(cacheKey);
+    const cachedResult = isCacheablePage ? await getCache<any>(cacheKey) : null;
     request?.trackTiming?.('redis', performance.now() - tRedisStart);
 
     if (cachedResult) {
@@ -288,21 +293,24 @@ export class SearchService {
       },
     };
 
-    // Optimize COUNT(*): Cache count in Redis for 120s using deterministic query params
-    const countCacheKey = `search:count:${JSON.stringify({
-      q: params.q?.trim() || '',
+    // Optimize COUNT(*): Compact hashed key with jittered 120s TTL
+    const countSignature = JSON.stringify({
+      q: params.q?.trim().toLowerCase() || '',
       c: params.categoryId || params.categorySlug || '',
       loc: params.locationId || params.citySlug || '',
       min: effectiveMinPrice,
       max: effectiveMaxPrice,
       attrs: params.attributes || {},
-    })}`;
+    });
+    const countHash = crypto.createHash('sha1').update(countSignature).digest('base64url').slice(0, 16);
+    const countCacheKey = `search:count:${countHash}`;
     const cachedCount = await getCache<number>(countCacheKey);
 
     const countPromise = cachedCount !== null && cachedCount !== undefined
       ? Promise.resolve(cachedCount)
       : prisma.ad.count({ where }).then((cnt) => {
-          void setCache(countCacheKey, cnt, 120);
+          const ttl = 105 + Math.floor(Math.random() * 30);
+          void setCache(countCacheKey, cnt, ttl);
           return cnt;
         });
 
@@ -370,7 +378,7 @@ export class SearchService {
 
     request?.trackTiming?.('db', performance.now() - tDbStart);
 
-    const facets = await this.computeFacets(activeWhere, countCacheKey);
+    const facets = await this.computeFacets(activeWhere, countHash);
 
     const formattedAds = formatSearchAdImages(ads);
 
@@ -387,15 +395,18 @@ export class SearchService {
       facets,
     };
 
-    // Cache feed in Redis for 60 seconds to absorb traffic spikes and protect database
-    void setCache(cacheKey, result, 60);
+    // Cache hot search pages (<=128KB payload) with jittered TTL to avoid stampedes & Redis memory bloat
+    if (isCacheablePage && JSON.stringify(result).length <= 131072) {
+      const feedTtl = 50 + Math.floor(Math.random() * 20);
+      void setCache(cacheKey, result, feedTtl);
+    }
 
     return result;
   }
 
   private static async computeFacets(baseWhere: Prisma.AdWhereInput, cacheSuffix = 'all') {
     try {
-      // 1. Check Redis for cached facets using full search context key
+      // 1. Check Redis for cached facets using compact context hash
       const facetCacheKey = `facets:categories:${cacheSuffix}`;
       const cached = await getCache<any>(facetCacheKey);
       if (cached) return cached;
@@ -425,8 +436,8 @@ export class SearchService {
         }),
       };
 
-      // Cache facets for 2 minutes
-      void setCache(facetCacheKey, facets, 120);
+      // Cache facets with jittered ~2 minute TTL
+      void setCache(facetCacheKey, facets, 105 + Math.floor(Math.random() * 30));
 
       return facets;
     } catch {

@@ -34,6 +34,11 @@ export type FeedJobData =
     };
 
 const connection = getRedisBullConnection();
+const FEED_QUEUE_MAX_WAITING = Math.max(1000, Number(process.env.FEED_QUEUE_MAX_WAITING) || 25000);
+const DEPTH_CHECK_INTERVAL_MS = 2000;
+
+let cachedWaitingCount = 0;
+let lastDepthCheckAt = 0;
 
 export const feedEventsQueue = new Queue<FeedJobData>('feed-events', {
   connection,
@@ -44,14 +49,34 @@ export const feedEventsQueue = new Queue<FeedJobData>('feed-events', {
       type: 'exponential',
       delay: 2000,
     },
-    removeOnComplete: true,
-    removeOnFail: false,
+    removeOnComplete: {
+      count: 500,
+      age: 3600,
+    },
+    removeOnFail: {
+      count: 1000,
+      age: 24 * 3600,
+    },
   },
 });
 
 feedEventsQueue.on('error', (err) => {
   console.warn('[BullMQ Feed Queue] Redis connection warning:', err.message);
 });
+
+/** Samples waiting depth every 2s so burst shedding protects Core Redis without adding per-request RTT. */
+export async function isFeedQueueBackpressured(): Promise<boolean> {
+  const now = Date.now();
+  if (now - lastDepthCheckAt >= DEPTH_CHECK_INTERVAL_MS) {
+    lastDepthCheckAt = now;
+    try {
+      cachedWaitingCount = await feedEventsQueue.getWaitingCount();
+    } catch {
+      // Keep last known count on transient Redis errors
+    }
+  }
+  return cachedWaitingCount >= FEED_QUEUE_MAX_WAITING;
+}
 
 export async function dispatchFeedEventsJob(events: FeedInteractionEventPayload[]): Promise<string | null> {
   if (!events.length) return null;

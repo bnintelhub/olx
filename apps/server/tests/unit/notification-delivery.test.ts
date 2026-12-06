@@ -32,8 +32,19 @@ vi.mock('../../src/config/redis', () => ({
     set: vi.fn().mockResolvedValue('OK'),
     del: vi.fn().mockResolvedValue(1),
   },
+  coreRedis: {
+    set: vi.fn().mockResolvedValue('OK'),
+    del: vi.fn().mockResolvedValue(1),
+  },
+  cacheRedis: {
+    set: vi.fn().mockResolvedValue('OK'),
+    del: vi.fn().mockResolvedValue(1),
+  },
   getCache: vi.fn().mockResolvedValue(null),
   setCache: vi.fn().mockResolvedValue(true),
+  getCoreState: vi.fn().mockResolvedValue(null),
+  setCoreState: vi.fn().mockResolvedValue(undefined),
+  delCoreState: vi.fn().mockResolvedValue(undefined),
 }));
 
 describe('Notification Delivery Architecture — SSE + Push Test Suite', () => {

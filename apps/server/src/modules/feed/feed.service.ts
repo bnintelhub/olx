@@ -1,7 +1,7 @@
 import { FastifyRequest } from 'fastify';
 import { AdStatus, Prisma } from '@prisma/client';
 import { prisma } from '../../config/prisma';
-import { redis, getCache, setCache } from '../../config/redis';
+import { cacheRedis, isCacheRedisReady, getCache, setCache } from '../../config/redis';
 import { toPublicMediaUrl } from '../../shared/utils/media-url.util';
 import {
   FEED_LIMITS,
@@ -131,31 +131,41 @@ export class FeedService {
     const identityKey = params.userId || params.sessionId || 'anon';
     const personalized = isPersonalizationEnabledFor(identityKey);
 
+    const locKey = params.locationId || params.citySlug || 'all';
+    const feedVersion = params.userId ? (await getCache<number>(`feed:ver:${params.userId}`)) || 0 : 0;
     const cacheKey = params.userId
-      ? `feed:user:${params.userId}:${params.locationId || params.citySlug || 'all'}`
-      : `feed:anon:${params.locationId || params.citySlug || 'all'}`;
+      ? `feed:user:${params.userId}:${locKey}:v${feedVersion}`
+      : `feed:anon:${locKey}`;
 
     let orderedIds: string[] | null = await getCache<string[]>(cacheKey);
 
     if (!orderedIds) {
-      // Single-flight lock to prevent cache stampede under concurrent requests
+      // Single-flight lock on Cache Redis to prevent cache stampede under concurrent requests
       const lockKey = `feed:lock:${cacheKey}`;
       let acquiredLock = false;
       try {
-        if ((redis as any).status === 'ready') {
-          const ok = await redis.set(lockKey, '1', 'EX', FEED_LIMITS.lockTtlSec, 'NX');
+        if (isCacheRedisReady()) {
+          const ok = await cacheRedis.set(lockKey, '1', 'EX', FEED_LIMITS.lockTtlSec, 'NX');
           acquiredLock = Boolean(ok);
         }
       } catch {
         acquiredLock = false;
       }
 
-      orderedIds = await this.buildCandidateIdList(params, personalized, request);
-      if (orderedIds.length > 0) {
-        await setCache(cacheKey, orderedIds, getJitteredFeedTtl());
+      if (!acquiredLock && isCacheRedisReady()) {
+        await new Promise((resolve) => setTimeout(resolve, 120));
+        orderedIds = await getCache<string[]>(cacheKey);
       }
+
+      if (!orderedIds) {
+        orderedIds = await this.buildCandidateIdList(params, personalized, request);
+        if (orderedIds.length > 0) {
+          await setCache(cacheKey, orderedIds, getJitteredFeedTtl());
+        }
+      }
+
       if (acquiredLock) {
-        await redis.del(lockKey).catch(() => {});
+        await cacheRedis.del(lockKey).catch(() => {});
       }
     }
 
@@ -361,7 +371,8 @@ export class FeedService {
         select: FEED_AD_SELECT,
       });
       cachedItems = formatFeedListings(rows);
-      await setCache(cacheKey, cachedItems, FEED_LIMITS.trendingTtlSec);
+      const trendingTtl = FEED_LIMITS.trendingTtlSec + Math.floor(Math.random() * 30);
+      await setCache(cacheKey, cachedItems, trendingTtl);
     }
 
     const pageItems = cachedItems.slice(offset, offset + limit);
@@ -409,7 +420,8 @@ export class FeedService {
     });
 
     const formatted = formatFeedListings(rows);
-    await setCache(cacheKey, formatted, FEED_LIMITS.similarTtlSec);
+    const similarTtl = FEED_LIMITS.similarTtlSec + Math.floor(Math.random() * 45);
+    await setCache(cacheKey, formatted, similarTtl);
 
     return {
       items: formatted,

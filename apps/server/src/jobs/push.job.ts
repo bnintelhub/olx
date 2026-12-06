@@ -49,7 +49,10 @@ export const pushQueue = new Queue<PushJobData>('push-notifications', {
       delay: 2000,
     },
     removeOnComplete: true,
-    removeOnFail: false,
+    removeOnFail: {
+      count: 1000,
+      age: 24 * 3600,
+    },
   },
 });
 

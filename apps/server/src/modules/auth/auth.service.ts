@@ -8,7 +8,7 @@ import { dispatchOtpEmail } from '../../jobs/otp.job';
 import { AuthRepository } from './auth.repository';
 import { TokenPayload, AuthTokens, SendOtpResult } from './auth.types';
 import { OtpPurpose, UserRole } from '@prisma/client';
-import { getCache, setCache, delCache } from '../../config/redis';
+import { delCache, getCoreState, setCoreState, delCoreState } from '../../config/redis';
 import { resolveUserCapabilities, getRolePermissions } from '../../shared/auth/rbac';
 import {
   RegisterInput,
@@ -152,7 +152,7 @@ export class AuthService {
     const tokens = this.generateTokens(tokenPayload);
     const tokenHash = HashUtil.sha256(tokens.refreshToken);
 
-    await setCache(`auth:refresh:client:${tokenHash}`, { userId: user.id, role: user.role }, 30 * 24 * 60 * 60);
+    await setCoreState(`auth:refresh:client:${tokenHash}`, { userId: user.id, role: user.role }, 30 * 24 * 60 * 60);
     await AuthRepository.updateUserTokens(user.id, tokenHash);
 
     return {
@@ -240,7 +240,7 @@ export class AuthService {
 
     const isDevOrTest = env.NODE_ENV === 'development' || env.NODE_ENV === 'test' || env.SMS_PROVIDER === 'MOCK';
     const cooldownKey = `otp_cooldown:${cleanEmail}`;
-    const inCooldown = await getCache<boolean>(cooldownKey);
+    const inCooldown = await getCoreState<boolean>(cooldownKey);
 
     if (inCooldown && !isDevOrTest) {
       throw new AppError(429, 'OTP_RATE_LIMITED', `Please wait ${env.OTP_RESEND_COOLDOWN_SECONDS} seconds before requesting a new code.`);
@@ -258,7 +258,7 @@ export class AuthService {
       expiresAt,
     });
 
-    await setCache(cooldownKey, true, env.OTP_RESEND_COOLDOWN_SECONDS);
+    await setCoreState(cooldownKey, true, env.OTP_RESEND_COOLDOWN_SECONDS);
 
     // BullMQ background email
     await dispatchOtpEmail({
@@ -330,7 +330,7 @@ export class AuthService {
     if (data.email) {
       const cleanEmail = data.email.toLowerCase().trim();
       const cooldownKey = `otp_cooldown:${cleanEmail}`;
-      const inCooldown = await getCache<boolean>(cooldownKey);
+      const inCooldown = await getCoreState<boolean>(cooldownKey);
 
       if (inCooldown && !isDevOrTest) {
         throw new AppError(429, 'OTP_RATE_LIMITED', `Please wait ${env.OTP_RESEND_COOLDOWN_SECONDS} seconds before requesting a new code.`);
@@ -343,7 +343,7 @@ export class AuthService {
         expiresAt,
       });
 
-      await setCache(cooldownKey, true, env.OTP_RESEND_COOLDOWN_SECONDS);
+      await setCoreState(cooldownKey, true, env.OTP_RESEND_COOLDOWN_SECONDS);
 
       // BullMQ Email Dispatch
       await dispatchOtpEmail({
@@ -364,7 +364,7 @@ export class AuthService {
     if (data.phoneNumber) {
       const phoneNumber = this.sanitizePhoneNumber(data.phoneNumber);
       const cooldownKey = `otp_cooldown:${phoneNumber}`;
-      const inCooldown = await getCache<boolean>(cooldownKey);
+      const inCooldown = await getCoreState<boolean>(cooldownKey);
 
       if (inCooldown && !isDevOrTest) {
         throw new AppError(429, 'OTP_RATE_LIMITED', `Please wait ${env.OTP_RESEND_COOLDOWN_SECONDS} seconds before requesting a new code.`);
@@ -377,7 +377,7 @@ export class AuthService {
         expiresAt,
       });
 
-      await setCache(cooldownKey, true, env.OTP_RESEND_COOLDOWN_SECONDS);
+      await setCoreState(cooldownKey, true, env.OTP_RESEND_COOLDOWN_SECONDS);
       await SmsService.sendOtp(phoneNumber, otpCode);
 
       return {
@@ -399,7 +399,7 @@ export class AuthService {
     const isDevOrTest = env.NODE_ENV === 'development' || env.NODE_ENV === 'test' || env.SMS_PROVIDER === 'MOCK';
 
     const cooldownKey = `otp_cooldown:${phoneNumber}`;
-    const inCooldown = await getCache<boolean>(cooldownKey);
+    const inCooldown = await getCoreState<boolean>(cooldownKey);
     if (inCooldown && !isDevOrTest) {
       throw new AppError(
         429,
@@ -429,7 +429,7 @@ export class AuthService {
       expiresAt,
     });
 
-    await setCache(cooldownKey, true, env.OTP_RESEND_COOLDOWN_SECONDS);
+    await setCoreState(cooldownKey, true, env.OTP_RESEND_COOLDOWN_SECONDS);
     await SmsService.sendOtp(phoneNumber, otpCode);
 
     return {
@@ -506,7 +506,7 @@ export class AuthService {
     const tokens = this.generateTokens(tokenPayload);
     const tokenHash = HashUtil.sha256(tokens.refreshToken);
 
-    await setCache(`auth:refresh:client:${tokenHash}`, { userId: user.id, role: user.role }, 30 * 24 * 60 * 60);
+    await setCoreState(`auth:refresh:client:${tokenHash}`, { userId: user.id, role: user.role }, 30 * 24 * 60 * 60);
     await AuthRepository.updateUserTokens(user.id, tokenHash);
 
     return {
@@ -526,8 +526,8 @@ export class AuthService {
   static async refreshTokens(refreshToken: string, context: 'admin' | 'client' = 'client') {
     const tokenHash = HashUtil.sha256(refreshToken);
 
-    // 1. Look up active refresh session in Redis under current app context
-    const cachedSession = await getCache<{ userId: string; role: any }>(`auth:refresh:${context}:${tokenHash}`);
+    // 1. Look up active refresh session in Core Redis under current app context
+    const cachedSession = await getCoreState<{ userId: string; role: any }>(`auth:refresh:${context}:${tokenHash}`);
     let user = null;
     if (cachedSession?.userId) {
       user = await AuthRepository.findUserById(cachedSession.userId);
@@ -541,7 +541,7 @@ export class AuthService {
     // 3. Cross-context fallback in case session was established in alternate context
     if (!user) {
       const altContext = context === 'admin' ? 'client' : 'admin';
-      const altCached = await getCache<{ userId: string; role: any }>(`auth:refresh:${altContext}:${tokenHash}`);
+      const altCached = await getCoreState<{ userId: string; role: any }>(`auth:refresh:${altContext}:${tokenHash}`);
       if (altCached?.userId) {
         user = await AuthRepository.findUserById(altCached.userId);
       }
@@ -564,11 +564,11 @@ export class AuthService {
     const tokens = this.generateTokens(tokenPayload);
     const newHash = HashUtil.sha256(tokens.refreshToken);
 
-    // Persist new refresh token in Redis for 30 days
-    await setCache(`auth:refresh:${context}:${newHash}`, { userId: user.id, role: user.role }, 30 * 24 * 60 * 60);
+    // Persist new refresh token in Core Redis for 30 days
+    await setCoreState(`auth:refresh:${context}:${newHash}`, { userId: user.id, role: user.role }, 30 * 24 * 60 * 60);
 
     // Safety grace period: maintain old token hash for 30s so parallel tabs & concurrent requests succeed
-    await setCache(`auth:refresh:${context}:${tokenHash}`, { userId: user.id, role: user.role }, 30);
+    await setCoreState(`auth:refresh:${context}:${tokenHash}`, { userId: user.id, role: user.role }, 30);
 
     await AuthRepository.updateUserTokens(user.id, newHash);
     return tokens;
@@ -650,8 +650,8 @@ export class AuthService {
     const tokens = this.generateTokens(tokenPayload);
     const tokenHash = HashUtil.sha256(tokens.refreshToken);
 
-    // Persist admin refresh session in Redis for 30 days
-    await setCache(`auth:refresh:admin:${tokenHash}`, { userId: adminUser.id, role: effectiveRole }, 30 * 24 * 60 * 60);
+    // Persist admin refresh session in Core Redis for 30 days
+    await setCoreState(`auth:refresh:admin:${tokenHash}`, { userId: adminUser.id, role: effectiveRole }, 30 * 24 * 60 * 60);
     await AuthRepository.updateUserTokens(adminUser.id, tokenHash);
 
     return {
@@ -666,11 +666,11 @@ export class AuthService {
     };
   }
 
-  // Invalidates the active refresh session in Redis and evicts user cache.
+  // Invalidates the active refresh session in Core Redis and evicts user cache.
   static async logout(userId: string, context: 'admin' | 'client' = 'client', refreshToken?: string) {
     if (refreshToken) {
       const tokenHash = HashUtil.sha256(refreshToken);
-      await delCache(`auth:refresh:${context}:${tokenHash}`);
+      await delCoreState(`auth:refresh:${context}:${tokenHash}`);
     }
     await delCache(`user:${userId}`);
   }

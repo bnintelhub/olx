@@ -1,6 +1,7 @@
 import './config/env';
 import Redis from 'ioredis';
 import { getRedisBullConnection } from './config/env';
+import { closeWorkerRedisClients } from './config/redis';
 import { startOtpWorker } from './workers/otp.worker';
 import { startMediaWorker } from './workers/media.worker';
 import { startPaymentFulfillmentWorker } from './workers/payment-fulfillment.worker';
@@ -60,6 +61,7 @@ async function bootstrap() {
       pushWorker.close(),
       feedWorker.close(),
     ]);
+    await closeWorkerRedisClients();
     process.exit(0);
   };
 

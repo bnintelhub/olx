@@ -31,21 +31,35 @@ for (const dir of candidateDirs) {
 }
 dotenv.config();
 
-let rawRedisUrl = (process.env.REDIS_URL || 'redis://127.0.0.1:6379').trim();
-// Automatically sanitize accidental duplicate variable assignment like REDIS_URL="rediss://...
-rawRedisUrl = rawRedisUrl.replace(/^REDIS_URL\s*=\s*/i, '').replace(/^['"]|['"]$/g, '');
+function sanitizeRedisUrl(raw: string | undefined, fallback: string): string {
+  return (raw || fallback)
+    .trim()
+    .replace(/^(REDIS_CORE_URL|REDIS_CACHE_URL|CORE_REDIS_URL|CACHE_REDIS_URL|REDIS_URL)\s*=\s*/i, '')
+    .replace(/^['"]|['"]$/g, '')
+    .trim();
+}
+
+const rawRedisUrl = sanitizeRedisUrl(process.env.REDIS_URL, 'redis://127.0.0.1:6379');
+const rawCoreRedisUrl = sanitizeRedisUrl(
+  process.env.REDIS_CORE_URL || process.env.CORE_REDIS_URL,
+  rawRedisUrl
+);
+const rawCacheRedisUrl = sanitizeRedisUrl(
+  process.env.REDIS_CACHE_URL || process.env.CACHE_REDIS_URL,
+  rawCoreRedisUrl
+);
 
 export const env = {
   NODE_ENV: process.env.NODE_ENV || 'development',
   REDIS_URL: rawRedisUrl,
+  CORE_REDIS_URL: rawCoreRedisUrl,
+  CACHE_REDIS_URL: rawCacheRedisUrl,
   MEDIA_ROOT: resolveMediaRoot(process.env.MEDIA_ROOT),
 };
 
 export function getRedisBullConnection() {
   try {
-    let rawUrl = (env.REDIS_URL || '').trim();
-    rawUrl = rawUrl.replace(/^REDIS_URL\s*=\s*/i, '').replace(/^['"]|['"]$/g, '');
-    const parsed = new URL(rawUrl);
+    const parsed = new URL(env.CORE_REDIS_URL);
     const isTls = parsed.protocol === 'rediss:';
 
     return {
