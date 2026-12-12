@@ -92,6 +92,8 @@ const envSchema = z
     // Media & Storage Configuration
     MEDIA_ROOT: z.string().default('/data/olx-media'),
     MEDIA_PUBLIC_BASE_URL: z.string().default('http://localhost:5000/media'),
+    MEDIA_MASTER_KEY: z.string().optional(),
+    MEDIA_MASTER_KEY_PREVIOUS: z.string().optional(),
     // PayU Hosted Checkout configuration
     PAYU_MERCHANT_KEY: z.string().default(process.env.PAYUKEY || process.env.PAYU_MERCHANT_KEY || 'payu_merchant_key_placeholder'),
     PAYU_MERCHANT_SALT: z.string().default(process.env.PAYUSALT || process.env.PAYU_MERCHANT_SALT || 'payu_merchant_salt_placeholder'),

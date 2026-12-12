@@ -7,5 +7,13 @@ export * from './utils/anti-fraud.util';
 export * from './utils/audit.util';
 export * from './utils/hash.util';
 export * from './utils/media-path.util';
+export * from './utils/media-profile.util';
+export * from './utils/media-transformation.util';
+export * from './utils/sharp-transform.util';
+export * from './utils/encryption.service';
+export * from './utils/log-redaction.util';
+export * from './utils/media-offload.constants';
+export * from './utils/upload-security.util';
+export * from './utils/nginx-media-config.util';
 export * from './storage';
 

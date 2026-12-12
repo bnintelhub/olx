@@ -8,9 +8,10 @@
     "build": "tsc"
   },
   "dependencies": {
-    "@olx/database": "workspace:*",
     "@fastify/jwt": "^8.0.1",
+    "@olx/database": "workspace:*",
     "bcrypt": "^5.1.1",
+    "cloudinary": "^2.11.0",
     "fastify": "^4.28.1"
   },
   "devDependencies": {
@@ -19,4 +20,3 @@
     "typescript": "^7.0.2"
   }
 }
-

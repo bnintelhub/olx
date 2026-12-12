@@ -15,6 +15,7 @@ services:
       POSTGRES_DB: "${POSTGRES_DB:-${DB_NAME:-olx_marketplace}}"
     ports:
       - "${POSTGRES_BIND:-127.0.0.1:5432}:5432"
+    command: ["postgres", "-c", "max_connections=300"]
     mem_limit: ${POSTGRES_MEM_LIMIT:-1g}
     memswap_limit: ${POSTGRES_MEM_LIMIT:-1g}
     mem_reservation: ${POSTGRES_MEM_RESERVATION:-256m}
@@ -140,10 +141,12 @@ services:
       CORE_REDIS_URL: "redis://redis-core:6379"
       CACHE_REDIS_URL: "redis://redis-cache:6379"
       NODE_OPTIONS: "--max-old-space-size=${SERVER_MAX_OLD_SPACE_MB:-768}"
+      MEDIA_NGINX_STAGE_DIR: /etc/nginx/media
     expose:
       - "5000"
     volumes:
       - media_data:/data/olx-media
+      - ./infrastructure/nginx/media:/etc/nginx/media
     networks:
       bharatmarket_net:
         aliases:
@@ -180,9 +183,52 @@ services:
       REDIS_CACHE_URL: "redis://redis-cache:6379"
       CORE_REDIS_URL: "redis://redis-core:6379"
       CACHE_REDIS_URL: "redis://redis-cache:6379"
+      MEDIA_NGINX_STAGE_DIR: /etc/nginx/media
       NODE_OPTIONS: "--max-old-space-size=${WORKERS_MAX_OLD_SPACE_MB:-768}"
     volumes:
       - media_data:/data/olx-media
+      - ./infrastructure/nginx/media:/etc/nginx/media
+    networks:
+      - bharatmarket_net
+
+  # ========================================================
+  # Dedicated Low-Priority Media Offload Worker (Opt-In Profile)
+  # Start only during migration/canary/auto-threshold rollout:
+  #   docker compose -f docker-compose.prod.yml --profile offload up -d offload_worker
+  # ========================================================
+  offload_worker:
+    build:
+      context: .
+      dockerfile: ./infrastructure/docker/prod/Dockerfile.worker
+    container_name: bharatmarket_offload_worker
+    profiles: ["offload"]
+    restart: unless-stopped
+    command: ["node", "dist/offload-worker.js"]
+    mem_limit: ${OFFLOAD_WORKER_MEM_LIMIT:-512m}
+    memswap_limit: ${OFFLOAD_WORKER_MEM_LIMIT:-512m}
+    mem_reservation: ${OFFLOAD_WORKER_MEM_RESERVATION:-128m}
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis-core:
+        condition: service_healthy
+      redis-cache:
+        condition: service_healthy
+    env_file:
+      - .env.production
+    environment:
+      DATABASE_URL: "${DOCKER_DATABASE_URL:-${DATABASE_URL}}"
+      DIRECT_URL: "${DOCKER_DIRECT_URL:-${DIRECT_URL:-${DOCKER_DATABASE_URL:-${DATABASE_URL}}}}"
+      REDIS_URL: "redis://redis-core:6379"
+      REDIS_CORE_URL: "redis://redis-core:6379"
+      REDIS_CACHE_URL: "redis://redis-cache:6379"
+      CORE_REDIS_URL: "redis://redis-core:6379"
+      CACHE_REDIS_URL: "redis://redis-cache:6379"
+      MEDIA_NGINX_STAGE_DIR: /etc/nginx/media
+      NODE_OPTIONS: "--max-old-space-size=${OFFLOAD_WORKER_MAX_OLD_SPACE_MB:-384}"
+    volumes:
+      - media_data:/data/olx-media
+      - ./infrastructure/nginx/media:/etc/nginx/media
     networks:
       - bharatmarket_net
 
@@ -253,6 +299,8 @@ services:
       - "${NGINX_HTTPS_BIND:-127.0.0.1:18443}:443"
     volumes:
       - media_data:/data/olx-media:ro
+      - media_proxy_cache:/var/cache/nginx/media
+      - ./infrastructure/nginx/media:/etc/nginx/media:ro
       - certbot_data:/var/www/certbot:ro
       # Uncomment below after placing real SSL certs (fullchain.pem & privkey.pem) on VPS:
       # - ./infrastructure/nginx/ssl:/etc/nginx/ssl:ro
@@ -265,6 +313,8 @@ volumes:
   redis_data:
     driver: local
   media_data:
+    driver: local
+  media_proxy_cache:
     driver: local
   certbot_data:
     driver: local

@@ -197,11 +197,11 @@ export const MyAdsModal: React.FC<{
           ) : (
             <div className="space-y-4">
               {filteredAds.map((ad) => {
+                const coverImgObj = ad.images?.find((i) => i.isCover) || ad.images?.[0];
                 const coverImage =
-                  ad.images?.find((i) => i.isCover)?.url ||
-                  ad.images?.[0]?.url ||
-                  ad.images?.[0]?.thumbnailUrl ||
-                  ad.images?.[0]?.displayUrl ||
+                  coverImgObj?.thumbnailUrl ||
+                  coverImgObj?.url ||
+                  coverImgObj?.displayUrl ||
                   (ad.images?.[0] as any)?.mediaAsset?.storageKey ||
                   null;
                 const isItemUpdating = updatingId === ad.id;
@@ -218,6 +218,8 @@ export const MyAdsModal: React.FC<{
                           <img
                             src={formatMediaUrl(coverImage)}
                             alt={ad.title}
+                            loading="lazy"
+                            decoding="async"
                             className="h-full w-full object-cover"
                             onError={(e) => {
                               (e.currentTarget as HTMLElement).style.display = 'none';

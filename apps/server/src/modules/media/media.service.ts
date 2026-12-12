@@ -1,7 +1,14 @@
 import crypto from 'crypto';
 import path from 'path';
 import fs from 'fs';
-import { buildMediaPath, buildMediaDirectory, MediaResource } from '@olx/shared';
+import {
+  buildMediaPath,
+  buildMediaDirectory,
+  MediaResource,
+  sanitizeSvgBuffer,
+  sanitizeUploadFilename,
+  sniffUploadMediaBytes,
+} from '@olx/shared';
 import {
   toPublicMediaVariants,
   toPublicMediaUrl,
@@ -19,6 +26,37 @@ export class MediaService {
     const timestamp = Date.now().toString(36);
     const randomHex = crypto.randomBytes(6).toString('hex');
     return `med_${timestamp}${randomHex}`;
+  }
+
+  // Validates uploaded buffers via magic-byte sniffing, extension bounds, filename & SVG sanitization
+  static validateUploadedAssetBuffer(
+    rawBuffer: Buffer,
+    originalFilename: string,
+    options?: { maxBytes?: number; allowSvg?: boolean }
+  ) {
+    if (!rawBuffer || rawBuffer.length === 0) {
+      throw new AppError(400, 'EMPTY_FILE', 'Uploaded file is empty (0 bytes).');
+    }
+    const maxBytes = options?.maxBytes ?? 10 * 1024 * 1024;
+    if (rawBuffer.length > maxBytes) {
+      throw new AppError(400, 'FILE_TOO_LARGE', `File exceeds maximum allowed size of ${maxBytes} bytes.`);
+    }
+
+    const safeFilename = sanitizeUploadFilename(originalFilename);
+    const sniffed = sniffUploadMediaBytes(rawBuffer);
+    if (!sniffed) {
+      throw new AppError(400, 'INVALID_FILE_CONTENT', 'File magic bytes do not match a permitted media format.');
+    }
+
+    if (sniffed.mime === 'image/svg+xml') {
+      if (!options?.allowSvg) {
+        throw new AppError(400, 'INVALID_FILE_TYPE', 'SVG uploads are disabled for this endpoint.');
+      }
+      const sanitizedSvg = sanitizeSvgBuffer(rawBuffer);
+      return { safeFilename, sniffed, sanitizedBuffer: sanitizedSvg };
+    }
+
+    return { safeFilename, sniffed, sanitizedBuffer: rawBuffer };
   }
 
   // Prepares file, saves stream, creates DB record, and queues BullMQ job immediately (non-blocking)
@@ -172,6 +210,8 @@ export class MediaService {
         ? 'USER'
         : 'LISTING';
 
+    const safeOriginalName = sanitizeUploadFilename(part.filename || 'image.jpg');
+
     // Create database record with clean relative paths (NEVER store hardcoded protocol/host URLs in DB)
     await prisma.mediaAsset.create({
       data: {
@@ -179,8 +219,10 @@ export class MediaService {
         ownerId: userId,
         entityType: entityType as any,
         entityId: resourceId || null,
+        path: imagePath,
         storageKey: imagePath,
-        originalName: path.basename(part.filename || 'image.jpg'),
+        storage: 'disk',
+        originalName: safeOriginalName,
         mimeType: validated.mimeType,
         extension: 'webp',
         sizeBytes: BigInt(size),
@@ -189,8 +231,9 @@ export class MediaService {
       },
     });
 
-    // Avoid exposing raw unwatermarked listing images under immutable cache headers before worker finishes
-    if (resource !== 'ads') {
+    // Only chat attachments copy raw bytes immediately so realtime socket sends stay instant;
+    // listings, categories, and avatars wait briefly for worker WebP optimization before caching.
+    if (resource === 'chats') {
       try {
         const fileBuffer = await fs.promises.readFile(tempPath);
         await defaultStorage.writeVariantFile(imagePath, fileBuffer);
@@ -204,7 +247,7 @@ export class MediaService {
       mediaId,
       tempPath,
       userId,
-      originalName: path.basename(part.filename || 'image.jpg'),
+      originalName: safeOriginalName,
       mimeType: validated.mimeType,
       fileSize: size,
       baseUrl: cleanHost,
@@ -223,7 +266,7 @@ export class MediaService {
       status: 'processing',
       width: null as number | null,
       height: null as number | null,
-      originalName: path.basename(part.filename || 'image.jpg'),
+      originalName: safeOriginalName,
       mimeType: validated.mimeType,
       fileSize: size,
       storageKey: imagePath,
@@ -231,20 +274,27 @@ export class MediaService {
     };
   }
 
-  // Waits briefly for listing image watermarking so the saved URL serves the watermarked image directly
+  // Waits briefly for image optimization/watermarking so saved URLs serve compact WebP assets immediately
   static async finalizeQueuedImages(stagedUploads: any[], resource: string): Promise<void> {
-    if (resource !== 'ads' || stagedUploads.length === 0) {
+    const normalizedResource = resource === 'profile' || resource === 'user' ? 'users' : resource;
+    if (
+      (normalizedResource !== 'ads' &&
+        normalizedResource !== 'categories' &&
+        normalizedResource !== 'users') ||
+      stagedUploads.length === 0
+    ) {
       return;
     }
 
+    const waitTimeoutMs = normalizedResource === 'ads' ? 8000 : 4000;
     const jobResults = await Promise.all(
-      stagedUploads.map((item) => waitForMediaJob(item.job, 8000))
+      stagedUploads.map((item) => waitForMediaJob(item.job, waitTimeoutMs))
     );
 
     const mediaIds = stagedUploads.map((item) => item.mediaId);
     const dbAssets = await prisma.mediaAsset.findMany({
       where: { id: { in: mediaIds } },
-      select: { id: true, status: true, width: true, height: true, failureReason: true },
+      select: { id: true, status: true, width: true, height: true, variants: true, failureReason: true },
     });
     const assetMap = new Map(dbAssets.map((asset) => [asset.id, asset]));
 
@@ -265,6 +315,16 @@ export class MediaService {
         item.status = 'ready';
         item.width = jobResult?.width ?? dbAsset?.width ?? null;
         item.height = jobResult?.height ?? dbAsset?.height ?? null;
+        const dbVariants = (dbAsset?.variants as Record<string, unknown> | null) || {};
+        const thumbKey =
+          jobResult?.thumbKey || (typeof dbVariants.thumb === 'string' ? dbVariants.thumb : undefined);
+        if (thumbKey) {
+          item.thumbKey = thumbKey;
+          item.variants = {
+            ...(item.variants || {}),
+            thumb: toPublicMediaUrl(thumbKey),
+          };
+        }
         continue;
       }
 
@@ -276,7 +336,7 @@ export class MediaService {
           await defaultStorage.writeVariantFile(item.storageKey, fileBuffer);
         }
       } catch (fallbackErr) {
-        console.warn('[MediaService] Listing fallback sync warning:', fallbackErr);
+        console.warn('[MediaService] Image fallback sync warning:', fallbackErr);
       }
     }
   }
@@ -323,6 +383,7 @@ export class MediaService {
 
     const publicVariants = toPublicMediaVariants(media.variants, baseUrl);
     const singleUrl = publicVariants.url || publicVariants.image || (media.storageKey ? toPublicMediaUrl(media.storageKey, baseUrl) : '');
+    const thumbUrl = publicVariants.thumb || publicVariants.thumbnail || publicVariants.card || undefined;
 
     return {
       mediaId: media.id,
@@ -333,8 +394,12 @@ export class MediaService {
       width: media.width,
       height: media.height,
       focalPoint: (media.metadata as any)?.focalPoint || { x: 0.5, y: 0.5 },
-      variants: { url: singleUrl },
+      variants: {
+        url: singleUrl,
+        ...(thumbUrl ? { thumb: thumbUrl } : {}),
+      },
       url: singleUrl,
+      ...(thumbUrl ? { thumbnailUrl: thumbUrl } : {}),
       isAttached: Boolean(media.entityId),
       attachedToId: media.entityId,
       createdAt: media.createdAt,
@@ -374,6 +439,12 @@ export class MediaService {
       where: {
         categories: { none: {} },
         adImages: { none: {} },
+        banners: { none: {} },
+        messages: { none: {} },
+        NOT: [
+          { entityType: 'CHAT', entityId: { not: null } },
+          { entityType: 'USER', entityId: { not: null } },
+        ],
         createdAt: { lt: cutoffDate },
       },
       take: 100,

@@ -106,6 +106,7 @@ export const CategoryGrid: React.FC = () => {
                     src={imgUrl!}
                     alt={cat.name}
                     loading="lazy"
+                    decoding="async"
                     onError={() => setFailedImages((prev) => ({ ...prev, [cat.id]: true }))}
                     className="max-h-12 sm:max-h-16 max-w-full object-contain rounded-lg group-hover:scale-105 transition-transform duration-300 drop-shadow-xs"
                   />

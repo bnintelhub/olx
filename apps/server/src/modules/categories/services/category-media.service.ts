@@ -1,3 +1,4 @@
+import fs from 'fs';
 import path from 'path';
 import { prisma } from '../../../config/prisma';
 import { AppError } from '../../../shared/errors/app-error';
@@ -5,7 +6,7 @@ import { delCache } from '../../../config/redis';
 import { buildMediaPath, buildMediaDirectory } from '@olx/shared';
 import { defaultStorage } from '../../../integrations/storage/storage.adapter';
 import { validateImageMagicBytes, getImageDimensions } from '../../../shared/utils/image-validator.util';
-import { queueMediaProcessingJob } from '../../../jobs/media.job';
+import { queueMediaProcessingJob, waitForMediaJob } from '../../../jobs/media.job';
 import { deletePhysicalMedia } from '../../admin/admin.media.service';
 import { createCategorySchema, updateCategorySchema } from '../categories.schema';
 import {
@@ -157,7 +158,7 @@ export class CategoryMediaService {
     });
 
     if (mediaData) {
-      await queueMediaProcessingJob({
+      const job = await queueMediaProcessingJob({
         mediaId: mediaData.mediaId,
         tempPath: filePart.tempPath,
         userId,
@@ -169,6 +170,14 @@ export class CategoryMediaService {
         resourceId: mediaData.mediaId,
         mediaType: 'icon',
       });
+      const jobResult = await waitForMediaJob(job, 4000).catch(() => null);
+      if (!jobResult && filePart.tempPath && fs.existsSync(filePart.tempPath)) {
+        // Offline/standalone dev fallback if background worker is not running
+        await fs.promises
+          .readFile(filePart.tempPath)
+          .then((buf) => defaultStorage.writeVariantFile(mediaData.imagePath, buf))
+          .catch(() => {});
+      }
     }
 
     await delCache('categories:all:public', 'categories:all:admin', 'categories:tree:public', 'categories:tree:admin');
@@ -334,7 +343,7 @@ export class CategoryMediaService {
     });
 
     if (newMediaData) {
-      await queueMediaProcessingJob({
+      const job = await queueMediaProcessingJob({
         mediaId: newMediaData.mediaId,
         tempPath: filePart.tempPath,
         userId,
@@ -346,6 +355,14 @@ export class CategoryMediaService {
         resourceId: newMediaData.mediaId,
         mediaType: 'icon',
       });
+      const jobResult = await waitForMediaJob(job, 4000).catch(() => null);
+      if (!jobResult && filePart.tempPath && fs.existsSync(filePart.tempPath)) {
+        // Offline/standalone dev fallback if background worker is not running
+        await fs.promises
+          .readFile(filePart.tempPath)
+          .then((buf) => defaultStorage.writeVariantFile(newMediaData.imagePath, buf))
+          .catch(() => {});
+      }
     }
 
     await delCache('categories:all:public', 'categories:all:admin', 'categories:tree:public', 'categories:tree:admin');

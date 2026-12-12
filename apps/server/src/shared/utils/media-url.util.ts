@@ -61,6 +61,9 @@ export function cleanStorageKey(val?: string | null): string {
     clean = clean.replace(/^[^\/]+\//, '');
   }
 
+  // 2. Remove URL query strings / hash fragments (e.g. ?retry=1) so storage keys stay canonical
+  clean = clean.replace(/[?#].*$/, '');
+
   // 3. Repeatedly strip leading slashes and any /media/ or /uploads/ prefixes
   clean = clean.replace(/^[/\\]+/, '');
   while (/^(?:media|uploads)[/\\]/i.test(clean)) {
@@ -153,4 +156,35 @@ export function toPublicMediaVariants(variants: any, baseUrl?: string): Record<s
     }
   }
   return resolved;
+}
+
+/**
+ * Formats a single AdImage record + MediaAsset relation into uniform public URLs,
+ * using lightweight thumb.webp for cards/thumbnails while preserving the full WebP URL.
+ */
+export function formatAdImage(img: any) {
+  const asset = img.mediaAsset;
+  const variants = (asset?.variants as any) || (asset?.variantsJson as any) || {};
+  const storageKey = asset?.storageKey || '';
+  const rawKey = variants.url || variants.image || storageKey || img.url || img.originalUrl || '';
+  const singleUrl = toPublicMediaUrl(rawKey);
+  const rawThumb = variants.thumb || variants.thumbnail || variants.card || '';
+  const thumbUrl = rawThumb ? toPublicMediaUrl(rawThumb) : singleUrl;
+
+  const formattedAsset = asset
+    ? {
+        ...asset,
+        sizeBytes: asset.sizeBytes != null ? Number(asset.sizeBytes) : 0,
+      }
+    : undefined;
+
+  return {
+    ...img,
+    mediaAsset: formattedAsset,
+    mediaId: img.mediaAssetId || img.mediaId || null,
+    url: singleUrl,
+    originalUrl: singleUrl,
+    displayUrl: singleUrl,
+    thumbnailUrl: thumbUrl,
+  };
 }

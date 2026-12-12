@@ -1,309 +1,131 @@
-# Universal Media Foundation & Background Processing Pipeline
+# Universal Media Storage, Transformation & Delivery Architecture
 
-Comprehensive architectural reference, API specifications, and operational guide for media uploads, image resizing, and local disk delivery in the BharatMarket (OLX) Monorepo.
+Technical architecture, database models, directory structure, decoupled image pipeline, and API specification for media handling across `apps/server`, `apps/workers`, `apps/client`, and `apps/admin`.
+
+> For hybrid Disk + Cloudinary offload operations, Canary rollouts, Hysteresis thresholds, and Plain-English storage definitions, read the **[Media Storage & Canary Offload Runbook](./MEDIA_OFFLOAD_RUNBOOK.md)**.
 
 ---
 
-## 1. System Architecture
+## 1. End-to-End Architecture
 
 ```mermaid
 flowchart TD
-    Client["Client / Frontend Web App"]
-    Nginx["Nginx Gateway / Reverse Proxy (:80 / :443)"]
-    Server["Fastify Server (API :5000)"]
-    Postgres[("PostgreSQL 16 DB (Prisma)")]
-    RedisQueue[("Redis 7 BullMQ (media-process)")]
-    Worker["Media Worker (Sharp Engine)"]
-    DLQ[("Dead Letter Queue (media-dead-letter)")]
-    LocalStorage[("Local Persistent Volume / Directory (MEDIA_ROOT)")]
+    Client["Buyer / Seller Client (Web & Mobile)"]
+    Admin["Admin Studio (/admin/media)"]
+    Nginx["Nginx Gateway (:80 / :443 + SSD Proxy Cache)"]
+    Server["Fastify API Server (:5000)"]
+    Redis[("Redis 7 (BullMQ Queues & Offloaded Set Cache)")]
+    Worker["Media & Offload Workers (Sharp + Cloudinary SDK v2)"]
+    Postgres[("PostgreSQL 16 (media_assets, media_settings, media_migration_jobs)")]
+    LocalDisk[("Local Persistent Disk (/data/olx-media)")]
+    CloudCDN[("Cloudinary Storage (authenticated + overwrite: true)")]
 
-    Client -->|"1. Multipart Upload Stream"| Server
-    Server -->|"2. Magic Bytes + Immediate Temp File"| LocalStorage
-    Server -->|"3. Instant Variant Copy (Zero-Lag 200 OK)"| LocalStorage
-    Server -->|"4. DB Record (status: PROCESSING)"| Postgres
-    Server -->|"5. Fire-and-Forget Job Enqueue"| RedisQueue
-    Server -->|"6. Fast Response (<200ms)"| Client
+    Client -->|"1. Multipart Upload"| Server
+    Server -->|"2. Magic-Byte Sniff + Sanitize SVG/Filename"| LocalDisk
+    Server -->|"3. Create media_assets Row (PROCESSING / READY)"| Postgres
+    Server -->|"4. Enqueue Async Job (media-processing)"| Redis
+    Server -->|"5. Instant Response (<200ms) -> /media/..."| Client
 
-    RedisQueue -->|"7. Pull with Concurrency (max 4)"| Worker
-    Worker -->|"8. Smart Focal Crop & Multi-Tier WebP"| Worker
-    Worker -->|"9. Write 4 WebP Variants (thumb, card, med, large)"| LocalStorage
-    Worker -->|"10. DB Update (status: READY)"| Postgres
+    Redis --> Worker
+    Worker -->|"6. Read Shared MediaTransformationConfig"| Postgres
+    Worker -->|"7. Process Image via Unified Sharp Pipeline"| LocalDisk
+    Worker -->|"8. Mirror/Offload via Cloudinary SDK (overwrite: true)"| CloudCDN
+    Worker -->|"9. Sync Offloaded Set + Cloud Version"| Redis
+    Worker -->|"10. Mark READY + Checksums"| Postgres
 
-    Worker -.->|"On Failure (Attempts < 3)"| RedisQueue
-    Worker -->|"All 3 Attempts Exhausted"| DLQ
-    DLQ -->|"DB Update (status: FAILED)"| Postgres
+    Admin -->|"Configure 6 Transform Switches, Proxy Security & Jobs"| Server
 
-    Client -->|"11. Static Fetch (/media/...)"| Nginx
-    Nginx -->|"12. Zero-Copy Kernel sendfile"| LocalStorage
-    Nginx -.->|"13. Fallback on 404 (@media_backend)"| Server
-    Server -.->|"14. Native Stream Fallback"| LocalStorage
-```
-
-### Core Architectural Principles
-
-1. **Single Source of Truth Media URL Architecture**
-   - **Database Level**: Strictly stores pure relative filepaths (e.g., `ads/drafts/images/med_123/image.webp`, `categories/med_456/icon/image.webp`, `users/usr_789/avatar/image.webp`). No protocols or hostnames are ever hardcoded in the database.
-   - **Backend API Layer**: Formats outgoing media URLs into clean relative paths `/media/${filepath}` (or `${MEDIA_PUBLIC_BASE_URL}/media/${filepath}`). It completely prevents malformed duplicate protocols (never `https://https://`).
-   - **Frontend Layer**: Client applications (`@olx/client`, `@olx/admin`) receive valid, production-ready URLs and pass them directly to `<img src />`. No client-side URL parsing, regex stripping, or protocol manipulation is needed.
-   - **Environment Independent**: Works out-of-the-box on `localhost`, `127.0.0.1`, Docker containers, GitHub Codespaces, and custom domains without code alterations.
-
-2. **Dual-Tier Media Delivery (Zero S3 / MinIO Overhead)**
-   - **Tier 1 (Nginx Direct Kernel Delivery)**: Nginx intercepts `/media/` and reads files directly from `/data/olx-media` using Linux kernel `sendfile` with 30-day immutable cache headers (`Cache-Control: public, max-age=2592000, immutable`) and CORS (`Access-Control-Allow-Origin: *`).
-   - **Tier 2 (Fastify Smart Backend Fallback)**: If a requested file is not yet present on disk (or during local development without Nginx), Nginx delegates to `@media_backend` (`error_page 404 = @media_backend;`). Fastify's native `onRequest` stream hook locates the file in `MEDIA_ROOT` and streams it with high-efficiency chunked transfer and proper MIME types.
-   - Eliminates AWS S3 and MinIO dependencies entirely, saving >500MB container RAM and eliminating network/credential latency.
-
-3. **Ultra-Fast Ingestion with Instant Variant Staging (<200ms Response)**
-   - When files are uploaded, the Fastify HTTP server validates magic bytes (header validation), writes an initial copy directly into the storage location, registers the asset in PostgreSQL with `status: PROCESSING`, and returns `201 Created` immediately.
-   - Because the initial copy is already in place, newly created listings or chat messages load their images with `200 OK` instantly without race-condition `404` errors while the background worker optimizes them.
-
-4. **Multi-Tier WebP Generation via BullMQ & Sharp Libvips**
-   - The BullMQ worker processes image optimization jobs with controlled concurrency (`max 4`) to prevent memory thrashing.
-   - Sharp compiles 4 distinct WebP variants with focal smart cropping:
-     - `thumbnail` (300×300 focal crop, quality 80)
-     - `card` (600×450 4:3 focal crop, quality 82)
-     - `medium` (800px max width/height, quality 84)
-     - `large` (1600px max width/height, quality 86)
-   - Storage savings: **~65% to 75%** space reduction compared to original JPEG/PNG files.
-
-5. **Resilient Retry & Dead Letter Queue (DLQ)**
-   - Transient processing errors are retried up to 3 times with exponential backoff (2s, 4s, 8s).
-   - If all attempts fail, the job moves to `media-dead-letter`, the record is marked `FAILED`, and temporary files are safely unlinked.
-
----
-
-## 2. Database Schema (`schema.prisma`)
-
-```prisma
-enum MediaEntityType {
-  LISTING
-  USER
-  CATEGORY
-  BANNER
-  CHAT
-  SYSTEM
-}
-
-enum MediaAssetStatus {
-  TEMP
-  PROCESSING
-  READY
-  FAILED
-}
-
-model MediaAsset {
-  id              String           @id @default(uuid()) @db.VarChar(36)
-  ownerId         String           @map("owner_id") @db.VarChar(36)
-  entityType      MediaEntityType  @default(LISTING) @map("entity_type")
-  entityId        String?          @map("entity_id") @db.VarChar(36)
-  storageProvider String           @default("LOCAL") @map("storage_provider") @db.VarChar(20)
-  storageKey      String           @unique @map("storage_key") @db.VarChar(500)
-  originalName    String           @map("original_name") @db.VarChar(255)
-  mimeType        String           @map("mime_type") @db.VarChar(100)
-  extension       String           @db.VarChar(20)
-  sizeBytes       BigInt           @default(0) @map("size_bytes")
-  width           Int?
-  height          Int?
-  duration        Float?
-  checksum        String?          @db.VarChar(64)
-  status          MediaAssetStatus @default(TEMP)
-  variants        Json?            // { thumbnail: string, card: string, medium: string, large: string }
-  metadata        Json?            // { focalPoint: { x, y } }
-  failureReason   String?          @map("failure_reason") @db.VarChar(500)
-  createdAt       DateTime         @default(now()) @map("created_at")
-  updatedAt       DateTime         @updatedAt @map("updated_at")
-
-  owner           User             @relation(fields: [ownerId], references: [id], onDelete: Cascade)
-  adImages        AdImage[]
-
-  @@index([ownerId, entityType])
-  @@index([status, createdAt])
-  @@map("media_assets")
-}
+    Client -->|"11. GET /media/<path> (?preset=thumb|card|hero|avatar)"| Nginx
+    Nginx -->|"12. Static Disk Hit (Zero Node CPU)"| LocalDisk
+    Nginx -.->|"13. Preset or Cloud Fallback (@media_backend)"| Server
+    Server -.->|"14. On-Demand Preset or Signed Authenticated Proxy Stream"| CloudCDN
 ```
 
 ---
 
-## 3. Directory Layout & Storage Sharding
+## 2. Core Architectural Design
 
-All files are structured inside `MEDIA_ROOT` (e.g. `/data/olx-media` or `./data/olx-media`) using clean domain prefixes:
+### 1. Stable First-Party URL Contract (`/media/<relative-path>`)
+- **Database Layer**: Stores clean relative file paths only (e.g., `images/2026/12/11/med_123/image.webp` or `banners/banner-uuid.webp`) — never hardcoded hostnames or protocol prefixes.
+- **Backend Delivery**: All API serializers emit first-party `/media/<relative-path>` links (`proxyThroughWebsite: true` default). Direct `res.cloudinary.com` URLs are masked (`cloudOriginMasked`) and never exposed to browsers unless `proxyThroughWebsite` is explicitly disabled.
+- **Nginx & Fastify Origin Proxy**: Local files serve directly from `/data/olx-media` via Nginx `alias`/`try_files`. Requests with `?preset=...` or cloud-only assets route through `@media_backend` (`@media_app` in prod), where Fastify streams authenticated Cloudinary bytes and Nginx caches responses on SSD (`olx_media_cache`, `30d`, `immutable`).
 
-```
-{MEDIA_ROOT}/
-├── ads/
-│   ├── drafts/
-│   │   └── images/
-│   │       └── {mediaId}/
-│   │           ├── thumbnail.webp
-│   │           ├── card.webp
-│   │           ├── medium.webp
-│   │           └── large.webp
-│   └── {adId}/
-│       └── images/
-│           └── {mediaId}/
-│               ├── thumbnail.webp    # 300x300 focal crop
-│               ├── card.webp         # 600x450 grid card
-│               ├── medium.webp       # 800px preview
-│               └── large.webp        # 1600px zoom viewer
-├── users/
-│   └── {userId}/
-│       └── avatar/
-│           ├── thumbnail.webp
-│           └── card.webp
-├── categories/
-│   └── {categoryId}/
-│       ├── icon.webp
-│       └── banner.webp
+### 2. Decoupled Unified Transformation Studio (6 Switchable Modules)
+Both local Sharp workers (`packages/shared/src/utils/sharp-transform.util.ts`) and Cloudinary SDK delivery (`packages/shared/src/utils/media-transformation.util.ts`) read one vendor-agnostic JSON configuration (`MediaSettings.transformationConfig`). Each module toggles **ON/OFF** independently from **Admin -> Media -> Optimization**:
+
+1. **Resizing & Cropping**: `width`, `height`, `crop` (`limit`, `fill`, `fit`, `scale`, `crop`, `thumb`), `gravity` (`auto`, `center`, cardinal directions).
+2. **Format Conversion**: `auto`, `webp`, `avif`, `jpeg`, `png`.
+3. **Effects & Filters**: `angle`, `grayscale`, `blur`, `sharpen`, `brightness`, `contrast`, and `outline` frame border (`width`, `color`).
+4. **Text & Image Overlay (Watermark)**: `brand_svg`, custom `text`, or `imagePublicId`, with `gravity`, `opacity`, `fontSize`, and `color`.
+5. **Image Optimization**: Perceptual `quality` (`10-100` or `auto` / `auto:best` / `auto:good` / `auto:eco` / `auto:low`), `stripMetadata` (EXIF/GPS removal), `progressive` encoding, and `smartCompression`.
+6. **Responsive Settings**: `breakpoints`, `dprAuto`, and named disk cache presets (`thumb`, `card`, `hero`, `avatar`):
+   - `thumb`: `480 x 480 px` (`inside`)
+   - `card`: `640 x 480 px` (`inside`)
+   - `hero`: `1600 x 900 px` (`inside`)
+   - `avatar`: `320 x 320 px` (`cover`, `auto` gravity)
+
+### 3. Single `StorageDriver` Abstraction
+No application service touches raw filesystem or Cloudinary HTTP APIs outside the shared drivers (`packages/shared/src/storage/`):
+- **`DiskDriver`**: Enforces root-jail path traversal checks and atomic writes under `MEDIA_ROOT`.
+- **`CloudinaryDriver`**: Uses official `cloudinary` (`v2`) SDK with `public_id` mirroring relative path without extension, `unique_filename: false`, **`overwrite: true`**, `invalidate: true`, exponential backoff retries (`429`/5xx), MD5 + byte-size verification, and `authenticated` delivery URL signing.
+- **`StorageManager`**: Coordinates `disk`, `cloudinary`, and `both` (mirror) writes plus fallback resilience.
+
+### 4. Security Hardening
+- **Upload Validation**: Magic-byte signature sniffing, size bounds, XSS/script stripping for SVG (`sanitizeSvgBuffer`), and strict filename sanitization (`packages/shared/src/utils/upload-security.util.ts`).
+- **Blocked Internal Folders**: Requests matching `/media/(temp|quarantine|trash|failed)/*` are rejected with `403 Forbidden` at both Nginx and Fastify before disk lookups.
+- **Write-Only Encrypted Vault**: Cloudinary API keys and secrets are encrypted with `AES-256-GCM` (`MEDIA_MASTER_KEY`) and never returned in HTTP responses or audit logs.
+
+---
+
+## 3. Core Database Models (`packages/database/prisma/schema.prisma`)
+
+- **`MediaAsset` (`media_assets`)**: Stores asset metadata, relative `path` / `storageKey`, `storage` (`disk` | `both` | `cloudinary`), `cloudPublicId`, `cloudVersion`, `cloudDeliveryType` (`upload` | `authenticated`), SHA-256 `checksum`, `sizeBytes`, dimensions, `variants` JSON, `lastAccessedAt`, and `localDeletedAt`.
+- **`MediaSettings` (`media_settings`)**: Global singleton (`id = "default"`) holding `storageMode`, `servingMode`, `canaryPercent`, `teamOnlyServing`, `proxyThroughWebsite`, `cloudinaryAccessType`, `localDiskCapBytes`, `autoThresholdsEnabled`, threshold percentages (`80 / 90 / 70 / 95`), encrypted credentials, `transformationConfig` JSON, and Cloudinary circuit state.
+- **`MediaMigrationJob` (`media_migration_jobs`)**: Tracks resumable cursor-paginated worker runs (`BACKFILL`, `COPY_TO_CLOUD`, `RESTORE_TO_DISK`, `SECURE_CLOUD_ACCESS`, `PURGE_LOCAL`, `EXPORT_ALL`), dry-run mode, counters (`processed`, `succeeded`, `skipped`, `failed`), and diagnostic error payloads.
+- **`MediaAuditLog` (`media_audit_log`)**: Secret-redacted ledger recording settings updates, credential rotations, canary syncs, kill-switch triggers, and bulk actions.
+
+---
+
+## 4. Storage Directory Layout
+
+```text
+{MEDIA_ROOT}/                               # e.g. /data/olx-media
+├── images/{year}/{month}/{day}/{mediaId}/
+│   ├── image.<ext>                         # Primary optimized image (webp/avif/jpeg/png)
+│   ├── thumb.<ext>                         # Co-located thumbnail
+│   └── presets/{thumb,card,hero,avatar}.<ext>
+├── ads/drafts/images/{mediaId}/
+│   ├── image.webp
+│   └── thumb.webp
 ├── banners/
-│   └── {bannerId}/
-│       └── desktop.webp
-├── chats/
-│   └── {conversationId}/
-│       └── {mediaId}/
-│           ├── thumbnail.webp
-│           └── large.webp
-└── temp/
-    └── {mediaId}.tmp
+│   └── banner-{uuid}.webp
+├── categories/{mediaId}/
+│   └── icon.webp
+├── chats/{conversationId}/attachments/
+│   └── {mediaId}/image.webp
+├── users/{userId}/avatar/
+│   └── image.webp
+└── [BLOCKED 403 AT EDGE] temp/, quarantine/, trash/, failed/, exports/
 ```
 
 ---
 
-## 4. API Endpoints Reference
+## 5. Key API Endpoints
 
-### 4.1 Unified Multi-Resource Upload Endpoint
-- **Method**: `POST`
-- **Path**: `/api/v1/uploads?resource={resource}&resourceId={resourceId}`
-- **Auth**: Bearer Token (or authenticated session cookie) required
-- **Content-Type**: `multipart/form-data`
-- **Supported Resources**:
-  - `ads`: Uploads to `ads/drafts/...` until listing creation attaches them.
-  - `chats`: Immediately binds media to conversation via `resourceId={conversationId}`, preventing orphan deletion.
-  - `banners`: Admin promotional banner upload.
-  - `users`: User profile picture/avatar.
-- **Max file size**: 15MB per file (up to 5000×5000px).
-- **Supported Formats**: JPEG, PNG, WebP, AVIF.
+### Public & Client Ingestion
+- `POST /api/v1/media/images`: Authenticated multipart batch upload (magic-byte verified -> async BullMQ processing).
+- `POST /api/v1/uploads?resource={resource}&resourceId={id}`: Unified upload endpoint (`ads`, `chats`, `categories`, `banners`, `users`).
+- `GET /media/<relative-path>?preset=thumb|card|hero|avatar`: Static disk or first-party signed origin proxy stream (`0` DB queries on hot path).
+- `POST /api/v1/media/client-error`: Browser error telemetry beacon for canary safety rollback.
+- `POST /api/v1/webhooks/cloudinary`: Signature-verified (`X-Cld-Signature`) Cloudinary webhook handler.
 
-#### Request Example:
-```bash
-curl -X POST "http://localhost:5000/api/v1/uploads?resource=chats&resourceId=conv_12345" \
-  -H "Authorization: Bearer <TOKEN>" \
-  -F "file=@screenshot.png"
-```
-
-#### Response (`201 Created`):
-```json
-{
-  "success": true,
-  "data": {
-    "mediaId": "med_mwb8x7291a",
-    "url": "/media/chats/conv_12345/med_mwb8x7291a/large.webp",
-    "variants": {
-      "thumbnail": "/media/chats/conv_12345/med_mwb8x7291a/thumbnail.webp",
-      "card": "/media/chats/conv_12345/med_mwb8x7291a/card.webp",
-      "medium": "/media/chats/conv_12345/med_mwb8x7291a/medium.webp",
-      "large": "/media/chats/conv_12345/med_mwb8x7291a/large.webp"
-    }
-  }
-}
-```
-
-### 4.2 Ad Image Upload Endpoint (Convenience Route)
-- **Method**: `POST`
-- **Path**: `/api/v1/ads/upload-images` (or `/api/v1/media/images`)
-- **Auth**: Bearer Token required
-- **Content-Type**: `multipart/form-data`
-- **Max Files**: 10 images per batch
-
-#### Response (`201 Created`):
-```json
-{
-  "success": true,
-  "data": [
-    {
-      "mediaId": "med_mwb8x7291a",
-      "originalName": "apartment-front.jpg",
-      "mimeType": "image/jpeg",
-      "fileSize": 2048500,
-      "variants": {
-        "thumbnail": "/media/ads/drafts/images/med_mwb8x7291a/thumbnail.webp",
-        "card": "/media/ads/drafts/images/med_mwb8x7291a/card.webp",
-        "medium": "/media/ads/drafts/images/med_mwb8x7291a/medium.webp",
-        "large": "/media/ads/drafts/images/med_mwb8x7291a/large.webp"
-      }
-    }
-  ]
-}
-```
-
-### 4.3 Admin Media Storage Overview & Graphs
-- **Method**: `GET`
-- **Path**: `/api/v1/admin/media/overview`
-- **Auth**: Super Admin / Admin (`MEDIA_MANAGE` permission)
-
-#### Response (`200 OK`):
-```json
-{
-  "success": true,
-  "data": {
-    "totalFiles": 142,
-    "totalFilesFormatted": "142",
-    "storageConsumed": {
-      "bytes": 28540912,
-      "formatted": "27.22 MB",
-      "averageSizeBytes": 200992,
-      "averageSizeFormatted": "196.28 KB"
-    },
-    "storageInfrastructure": {
-      "driver": "LOCAL_DISK",
-      "isLocalDisk": true,
-      "storageRoot": "/data/olx-media",
-      "volumeName": "media_data",
-      "mountPath": "/data/olx-media",
-      "syncStatusText": "Local Persistent Volume (/data/olx-media)",
-      "isHealthy": true
-    },
-    "diskBreakdown": [
-      {
-        "scope": "LISTING",
-        "name": "Ad Listings",
-        "count": 120,
-        "bytes": 24109400,
-        "formatted": "22.99 MB",
-        "color": "#3b82f6",
-        "percentage": 84
-      },
-      {
-        "scope": "CATEGORY",
-        "name": "Categories",
-        "count": 14,
-        "bytes": 2819000,
-        "formatted": "2.69 MB",
-        "color": "#f59e0b",
-        "percentage": 10
-      },
-      {
-        "scope": "USER",
-        "name": "User Avatars",
-        "count": 8,
-        "bytes": 1612512,
-        "formatted": "1.54 MB",
-        "color": "#10b981",
-        "percentage": 6
-      }
-    ],
-    "optimizationTier": {
-      "tier": "WebP optimized tier",
-      "variantsPerImage": 4,
-      "compressionAlgorithm": "Sharp Libvips WebP (Effort 3)",
-      "estimatedStorageSaved": "~65%"
-    }
-  }
-}
-```
-
-### 4.4 Clean Orphaned Media
-- **Method**: `POST`
-- **Path**: `/api/v1/admin/media/cleanup-orphans`
-- **Auth**: Super Admin / Admin (`MEDIA_MANAGE` permission)
-- **Payload**: `{ "olderThanHours": 24 }` (or `0` to purge unattached draft uploads immediately)
-- **Action**: Unlinks unattached `MediaAsset` database rows and completely purges all corresponding physical files and directories from the disk storage root.
-- **Safety**: Uploads that have been bound to a chat conversation (`entityType: CHAT`), ad listing (`entityType: LISTING`), banner (`entityType: BANNER`), or user profile (`entityType: USER`) are strictly preserved and never deleted by orphan cleanup.
+### Admin Media & Offload Control (`/api/v1/admin/...`)
+- `GET /admin/media/overview`: Storage usage breakdown, scope percentages (`local` vs `cloud`), and orphan counts.
+- `GET /admin/media` & `GET /admin/media/:id`: Asset library search/filter & Deep Inspection (`cloudOriginMasked` instead of raw CDN leaks).
+- `GET /admin/media/offload/explorer`: Hierarchical disk + cloud DAM folder browser (`ads -> drafts -> images`, `chats -> id -> attachments`, etc.).
+- `GET|PATCH /admin/media/settings`: Update Storage/Serving modes, Website Proxy security, Super Admin Media Cap (with 35% headroom guard), Canary %, Auto-Thresholds, and 6-module `transformationConfig`.
+- `POST /admin/media/offload/transform-preview`: Runs live Sharp transformation + compiles Cloudinary SDK transformation array without altering saved assets.
+- `GET|PUT /admin/media/credentials`, `POST .../credentials/test`, `POST .../credentials/rotate`: Encrypted write-only vault APIs.
+- `GET|POST /admin/media/offload/jobs`, `POST .../jobs/preview`, `POST .../jobs/:id/control`: Enqueue, preview scope, pause, cancel, or retry background migration jobs.
+- `POST /admin/media/offload/canary/sync` & `POST /admin/media/offload/canary/kill-switch`: Sync Nginx config maps or immediately force `100%` disk serving.
+- `POST /admin/media/cleanup-orphans` & `POST /admin/media/offload/assets/bulk`: Safe orphan cleanup and bulk cloud copy/restore/delete.

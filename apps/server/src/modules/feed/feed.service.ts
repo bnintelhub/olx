@@ -2,7 +2,7 @@ import { FastifyRequest } from 'fastify';
 import { AdStatus, Prisma } from '@prisma/client';
 import { prisma } from '../../config/prisma';
 import { cacheRedis, isCacheRedisReady, getCache, setCache } from '../../config/redis';
-import { toPublicMediaUrl } from '../../shared/utils/media-url.util';
+import { formatAdImage } from '../../shared/utils/media-url.util';
 import {
   FEED_LIMITS,
   getJitteredFeedTtl,
@@ -50,23 +50,7 @@ function formatFeedListings(ads: any[]) {
   return ads.map((ad) => ({
     ...ad,
     featuredBoosts: undefined,
-    images: (ad.images || []).map((img: any) => {
-      const asset = img.mediaAsset;
-      const variants = (asset?.variants as any) || (asset?.variantsJson as any) || {};
-      const rawKey = variants.url || variants.image || asset?.storageKey || img.url || '';
-      const singleUrl = toPublicMediaUrl(rawKey);
-      return {
-        ...img,
-        mediaAsset: asset
-          ? { ...asset, sizeBytes: asset.sizeBytes != null ? Number(asset.sizeBytes) : 0 }
-          : undefined,
-        mediaId: img.mediaAssetId || img.mediaId || null,
-        url: singleUrl,
-        originalUrl: singleUrl,
-        displayUrl: singleUrl,
-        thumbnailUrl: singleUrl,
-      };
-    }),
+    images: (ad.images || []).map(formatAdImage),
   }));
 }
 

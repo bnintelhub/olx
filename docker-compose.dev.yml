@@ -135,6 +135,7 @@ services:
       REDIS_CACHE_URL: "redis://redis-cache:6379"
       CORE_REDIS_URL: "redis://redis-core:6379"
       CACHE_REDIS_URL: "redis://redis-cache:6379"
+      MEDIA_NGINX_STAGE_DIR: /etc/nginx/media
     ports:
       - "5000:5000"
     volumes:
@@ -144,6 +145,7 @@ services:
       - ./packages/database/prisma:/app/packages/database/prisma
       - backend_uploads:/app/uploads
       - ./data/olx-media:/data/olx-media
+      - ./infrastructure/nginx/media:/etc/nginx/media
     networks:
       bharatmarket_net:
         aliases:
@@ -175,6 +177,7 @@ services:
       REDIS_CACHE_URL: "redis://redis-cache:6379"
       CORE_REDIS_URL: "redis://redis-core:6379"
       CACHE_REDIS_URL: "redis://redis-cache:6379"
+      MEDIA_NGINX_STAGE_DIR: /etc/nginx/media
     volumes:
       - ./apps/workers/src:/app/apps/workers/src
       - ./apps/workers/gen-lang-client-0067863163-firebase-adminsdk-fbsvc-3a9115427b.json:/app/apps/workers/gen-lang-client-0067863163-firebase-adminsdk-fbsvc-3a9115427b.json:ro
@@ -183,6 +186,7 @@ services:
       - ./packages/database/prisma:/app/packages/database/prisma
       - backend_uploads:/app/uploads
       - ./data/olx-media:/data/olx-media
+      - ./infrastructure/nginx/media:/etc/nginx/media
     networks:
       - bharatmarket_net
 

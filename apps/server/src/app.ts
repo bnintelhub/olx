@@ -22,6 +22,17 @@ import { env } from './config/env';
 import { checkDatabaseConnection } from './config/prisma';
 import { isRedisHealthy, isCacheRedisHealthy } from './config/redis';
 import { resolveUploadDir } from './integrations/storage/storage.adapter';
+import { OffloadedPathsCacheService } from './modules/media/offloaded-paths-cache.service';
+import {
+  MEDIA_LOGGER_REDACT_PATHS,
+  isPrivateChatMediaPath,
+  redactStringSecrets,
+} from '@olx/shared';
+import {
+  applyMediaResponseHeaders,
+  guardPrivateChatMediaRequest,
+  normalizeMediaRequestSubPath,
+} from './modules/media/media-access.guard';
 
 // Modular Route Imports
 import { authRoutes } from './modules/auth/auth.routes';
@@ -35,7 +46,7 @@ import { reportRoutes } from './modules/reports/reports.routes';
 import { paymentRoutes } from './modules/payments/payments.routes';
 import { adminRoutes } from './modules/admin/admin.routes';
 import { uploadRoutes } from './modules/uploads/uploads.routes';
-import { mediaRoutes } from './modules/media/media.routes';
+import { mediaRoutes, cloudinaryWebhookRoutes } from './modules/media/media.routes';
 import { notificationRoutes } from './modules/notifications/notifications.routes';
 import { revenueRoutes } from './modules/revenue/revenue.routes';
 import { bannerRoutes } from './modules/banners/banners.routes';
@@ -45,10 +56,28 @@ import { defaultStorage } from './integrations/storage/storage.adapter';
 import { eventsRoutes } from './modules/events/events.routes';
 import { feedRoutes } from './modules/feed/feed.routes';
 import { feedEventRoutes } from './modules/feed-events/feed-events.routes';
+import { MediaBandwidthService } from './modules/media/media-bandwidth.service';
 
 export async function buildApp(): Promise<FastifyInstance> {
   const app = fastify({
-    logger: env.NODE_ENV === 'development' ? { level: 'info' } : { level: 'warn' },
+    logger: {
+      level: env.NODE_ENV === 'development' ? 'info' : 'warn',
+      redact: {
+        paths: MEDIA_LOGGER_REDACT_PATHS,
+        censor: '[REDACTED]',
+      },
+      serializers: {
+        err(err: Error & { statusCode?: number; code?: string }) {
+          return {
+            type: err?.name || 'Error',
+            message: redactStringSecrets(err?.message || ''),
+            stack: redactStringSecrets(err?.stack || ''),
+            ...(err?.code ? { code: err.code } : {}),
+            ...(err?.statusCode ? { statusCode: err.statusCode } : {}),
+          };
+        },
+      },
+    },
     trustProxy: true,
     ignoreTrailingSlash: true,
     connectionTimeout: 0,    // Disable aggressive socket timeout to allow long-lived SSE streams
@@ -98,6 +127,31 @@ export async function buildApp(): Promise<FastifyInstance> {
   await app.register(swaggerPlugin);
   await app.register(responseMetricsPlugin);
   await app.register(fastifySSE, { heartbeatInterval: 15000 });
+  // Register auth early so private /media/chats/* and legacy /uploads/chats/* can verify sessions
+  await app.register(authPlugin);
+
+  // Protect legacy /uploads/chats/* and /olx-media/chats/* static mounts identically to /media/chats/*
+  app.addHook('onRequest', async (req, reply) => {
+    const urlLower = req.url.toLowerCase();
+    const prefix = urlLower.startsWith('/uploads/')
+      ? '/uploads'
+      : urlLower.startsWith('/olx-media/')
+        ? '/olx-media'
+        : null;
+    if (!prefix) return;
+
+    const cleanSub = normalizeMediaRequestSubPath(req.url, prefix);
+    if (cleanSub === null) {
+      return reply.code(400).send({
+        success: false,
+        error: { code: 'BAD_REQUEST', message: 'Malformed media path encoding' },
+      });
+    }
+    if (isPrivateChatMediaPath(cleanSub)) {
+      const allowed = await guardPrivateChatMediaRequest(app, req, reply, cleanSub);
+      if (!allowed) return reply;
+    }
+  });
 
   // File Uploads & Static files
   await app.register(fastifyMultipart, {
@@ -119,7 +173,12 @@ export async function buildApp(): Promise<FastifyInstance> {
     root: uploadRoots.length > 1 ? uploadRoots : sharedUploadDir,
     prefix: '/uploads/',
     decorateReply: false,
+    cacheControl: false,
     setHeaders: (reply, pathName) => {
+      if (isPrivateChatMediaPath(pathName)) {
+        applyMediaResponseHeaders(reply, true);
+        return;
+      }
       // Long-lived immutable caching for pre-processed image variants
       if (pathName.endsWith('.webp') || pathName.endsWith('.avif') || pathName.includes('variants')) {
         reply.header('Cache-Control', 'public, max-age=31536000, immutable');
@@ -132,107 +191,277 @@ export async function buildApp(): Promise<FastifyInstance> {
     root: uploadRoots.length > 1 ? uploadRoots : sharedUploadDir,
     prefix: '/olx-media/',
     decorateReply: false,
+    cacheControl: false,
     setHeaders: (reply, pathName) => {
+      if (isPrivateChatMediaPath(pathName)) {
+        applyMediaResponseHeaders(reply, true);
+        return;
+      }
       if (pathName.endsWith('.webp') || pathName.endsWith('.avif') || pathName.includes('variants')) {
         reply.header('Cache-Control', 'public, max-age=31536000, immutable');
       }
     },
   });
 
-  // Support direct /media/ URLs from persistent local filesystem root (MEDIA_ROOT)
+  // Support direct /media/ URLs from persistent local filesystem root (MEDIA_ROOT).
+  // Encapsulated under /media so its scoped 404 fallback handles legacy paths without colliding with root errorHandlerPlugin.
   const mediaRoot = resolveUploadDir();
   if (!fs.existsSync(mediaRoot)) {
     try { fs.mkdirSync(mediaRoot, { recursive: true }); } catch {}
   }
-  await app.register(fastifyStatic, {
-    root: mediaRoot,
-    prefix: '/media/',
-    decorateReply: false,
-    setHeaders: (reply, pathName) => {
-      reply.header('Access-Control-Allow-Origin', '*');
-      // Protect internal directories from direct Fastify serving if attempted
-      if (pathName.startsWith('/temp') || pathName.startsWith('/quarantine') || pathName.startsWith('/trash') || pathName.startsWith('/failed')) {
-        reply.code(403);
+
+  await app.register(async (mediaApp) => {
+    // Track served local media bytes asynchronously without any DB reads/writes on hot path
+    mediaApp.addHook('onResponse', async (req, reply) => {
+      if (req.method !== 'GET') return;
+      if (reply.statusCode !== 200 && reply.statusCode !== 206) return;
+      const contentLength = reply.getHeader('content-length');
+      const parsedBytes =
+        typeof contentLength === 'number'
+          ? contentLength
+          : typeof contentLength === 'string'
+          ? Number.parseInt(contentLength, 10)
+          : 0;
+      if (Number.isFinite(parsedBytes) && parsedBytes > 0) {
+        MediaBandwidthService.recordLocalBytesServed(parsedBytes);
       }
-      if (pathName.endsWith('.webp') || pathName.endsWith('.avif')) {
-        reply.header('Cache-Control', 'public, max-age=2592000, immutable');
+    });
+
+    // Enforce auth for private /media/chats/*, block internal dirs, and serve ?preset= variants cleanly
+    mediaApp.addHook('onRequest', async (req, reply) => {
+      if (/^\/media\/(?:temp|quarantine|trash|failed)(?:\/|$|\?)/i.test(req.url)) {
+        return reply.code(403).send({
+          success: false,
+          error: { code: 'FORBIDDEN', message: 'Access denied' },
+        });
       }
-    },
-  });
 
-  // Single Source of Truth Image: Serve media directly from local disk with smart fallback
-  app.addHook('onRequest', async (req, reply) => {
-    if (req.url.startsWith('/media/')) {
-      const cleanPath = req.url.replace(/^\/media\//, '').split('?')[0].replace(/^[/\\]+/, '');
-      if (!cleanPath || cleanPath.includes('..')) return;
+      const cleanPath = normalizeMediaRequestSubPath(req.url, '/media');
+      if (cleanPath === null) {
+        return reply.code(400).send({
+          success: false,
+          error: { code: 'BAD_REQUEST', message: 'Malformed media path' },
+        });
+      }
 
-      // 1. Direct path check
-      let targetPath = path.join(mediaRoot, cleanPath);
+      const isPrivateChat = isPrivateChatMediaPath(cleanPath);
+      if (isPrivateChat) {
+        const allowed = await guardPrivateChatMediaRequest(app, req, reply, cleanPath);
+        if (!allowed) return reply;
+      }
 
-      // 2. Subdirectory fallbacks if direct path is missing prefix (e.g. "med_xxx/icon/image.webp" -> "categories/med_xxx/icon/image.webp")
-      if (!fs.existsSync(targetPath)) {
-        const candidatePrefixes = [
-          'categories',
-          'ads',
-          'ads/drafts/images',
-          'banners',
-          'chats',
-          'users',
-          'images',
-        ];
-        for (const prefix of candidatePrefixes) {
-          const candidate = path.join(mediaRoot, prefix, cleanPath);
-          if (fs.existsSync(candidate)) {
-            targetPath = candidate;
-            break;
+      // Intercept ?preset=thumb|card|hero|avatar so disk hits serve cached/resized variants cleanly
+      if ((req.method === 'GET' || req.method === 'HEAD') && cleanPath) {
+        const queryIdx = req.url.indexOf('?');
+        if (queryIdx !== -1) {
+          const searchParams = new URLSearchParams(req.url.slice(queryIdx + 1));
+          const presetParam = searchParams.get('preset');
+          if (
+            presetParam === 'thumb' ||
+            presetParam === 'card' ||
+            presetParam === 'hero' ||
+            presetParam === 'avatar'
+          ) {
+            const dir = path.posix.dirname(cleanPath);
+            const presetExts = ['webp', 'avif', 'jpeg', 'png'];
+            for (const ext of presetExts) {
+              const candidate =
+                dir && dir !== '.'
+                  ? path.join(mediaRoot, dir, 'presets', `${presetParam}.${ext}`)
+                  : path.join(mediaRoot, 'presets', `${presetParam}.${ext}`);
+              try {
+                const st = await fs.promises.stat(candidate);
+                if (st.isFile()) {
+                  reply.header('Content-Type', `image/${ext}`).header('Content-Length', st.size);
+                  applyMediaResponseHeaders(reply, isPrivateChat);
+                  return req.method === 'HEAD'
+                    ? reply.code(200).send()
+                    : reply.send(fs.createReadStream(candidate));
+                }
+              } catch {
+                // Try next preset extension or fall through
+              }
+            }
+
+            // Fallback: if original is on disk, transform once on demand using shared Sharp config
+            const origCandidate = path.join(mediaRoot, cleanPath);
+            try {
+              const origStat = await fs.promises.stat(origCandidate);
+              if (origStat.isFile()) {
+                const [{ default: sharp }, { applyUnifiedSharpTransformations }, { MediaSettingsService }] =
+                  await Promise.all([
+                    import('sharp'),
+                    import('@olx/shared'),
+                    import('./modules/media/media-settings.service'),
+                  ]);
+                const settings = await MediaSettingsService.getSettings();
+                const rawBuf = await fs.promises.readFile(origCandidate);
+                const out = await applyUnifiedSharpTransformations(sharp, rawBuf, settings.transformationConfig, {
+                  preset: presetParam,
+                });
+                const cacheRel =
+                  dir && dir !== '.'
+                    ? path.join(mediaRoot, dir, 'presets', `${presetParam}.${out.format}`)
+                    : path.join(mediaRoot, 'presets', `${presetParam}.${out.format}`);
+                await fs.promises.mkdir(path.dirname(cacheRel), { recursive: true }).catch(() => {});
+                await fs.promises.writeFile(cacheRel, out.buffer).catch(() => {});
+
+                reply.header('Content-Type', out.mimeType).header('Content-Length', out.sizeBytes);
+                applyMediaResponseHeaders(reply, isPrivateChat);
+                return req.method === 'HEAD' ? reply.code(200).send() : reply.send(out.buffer);
+              }
+            } catch {
+              // Continue to offloaded proxy / 404 handler below
+            }
+          }
+        }
+      }
+    });
+
+    await mediaApp.register(fastifyStatic, {
+      root: mediaRoot,
+      prefix: '/',
+      decorateReply: false,
+      cacheControl: false,
+      setHeaders: (reply, filePath) => {
+        applyMediaResponseHeaders(reply, isPrivateChatMediaPath(filePath));
+      },
+    });
+
+    // Async legacy fallback for /media/* misses after @fastify/static handles fast direct hits (ETag/304/Range)
+    mediaApp.setNotFoundHandler(async (req, reply) => {
+      if (req.method === 'GET' || req.method === 'HEAD') {
+        const cleanPath = normalizeMediaRequestSubPath(req.url, '/media');
+        if (cleanPath && !cleanPath.includes('..')) {
+          const isPrivateChat = isPrivateChatMediaPath(cleanPath);
+          const candidatePrefixes = isPrivateChat
+            ? []
+            : [
+                'categories',
+                'ads',
+                'ads/drafts/images',
+                'banners',
+                'users',
+                'images',
+              ];
+          const mimeTypes: Record<string, string> = {
+            '.webp': 'image/webp',
+            '.avif': 'image/avif',
+            '.jpg': 'image/jpeg',
+            '.jpeg': 'image/jpeg',
+            '.png': 'image/png',
+            '.svg': 'image/svg+xml',
+            '.gif': 'image/gif',
+            '.mp4': 'video/mp4',
+            '.pdf': 'application/pdf',
+          };
+
+          const resolveFallbackFile = async (): Promise<{ filePath: string; stat: fs.Stats } | null> => {
+            const candidates = [
+              path.join(mediaRoot, cleanPath),
+              ...candidatePrefixes.map((prefix) => path.join(mediaRoot, prefix, cleanPath)),
+            ];
+            for (const candidate of candidates) {
+              try {
+                const stat = await fs.promises.stat(candidate);
+                if (stat.isFile()) return { filePath: candidate, stat };
+                if (stat.isDirectory()) {
+                  const indexFile = path.join(candidate, 'image.webp');
+                  const indexStat = await fs.promises.stat(indexFile);
+                  if (indexStat.isFile()) return { filePath: indexFile, stat: indexStat };
+                }
+              } catch {
+                // Ignore missing fallback candidate
+              }
+            }
+            return null;
+          };
+
+          const target = await resolveFallbackFile();
+          if (target) {
+            const ext = path.extname(target.filePath).toLowerCase();
+            const etag = `"${Math.floor(target.stat.mtimeMs / 1000).toString(16)}-${target.stat.size.toString(16)}"`;
+            const lastModified = target.stat.mtime.toUTCString();
+
+            reply
+              .header('Content-Type', mimeTypes[ext] || 'application/octet-stream')
+              .header('Content-Length', target.stat.size)
+              .header('ETag', etag)
+              .header('Last-Modified', lastModified)
+              .header('Accept-Ranges', 'bytes');
+            applyMediaResponseHeaders(reply, isPrivateChat);
+
+            const ifNoneMatch = req.headers['if-none-match'];
+            const ifModifiedSince = req.headers['if-modified-since'];
+            if (
+              !isPrivateChat &&
+              ((typeof ifNoneMatch === 'string' && ifNoneMatch.split(',').map((v) => v.trim()).includes(etag)) ||
+                (typeof ifModifiedSince === 'string' && Date.parse(ifModifiedSince) >= Math.floor(target.stat.mtimeMs / 1000) * 1000))
+            ) {
+              return reply.code(304).send();
+            }
+
+            if (req.method === 'HEAD') {
+              return reply.code(200).send();
+            }
+
+            return reply.send(fs.createReadStream(target.filePath));
+          }
+
+          // File absent from disk: check in-memory/Redis offloaded set (zero DB reads on hot path)
+          const offloadedState = await OffloadedPathsCacheService.checkOffloadedState(cleanPath);
+          if (offloadedState.offloaded) {
+            if (!isPrivateChat && !offloadedState.proxyThroughWebsite && offloadedState.directRedirectUrl) {
+              return reply
+                .code(302)
+                .header('Cache-Control', 'public, max-age=3600')
+                .header('Location', offloadedState.directRedirectUrl)
+                .send();
+            }
+
+            try {
+              const queryIdx = req.url.indexOf('?');
+              const presetVal =
+                queryIdx !== -1 ? new URLSearchParams(req.url.slice(queryIdx + 1)).get('preset') : null;
+              const validPreset =
+                presetVal === 'thumb' || presetVal === 'card' || presetVal === 'hero' || presetVal === 'avatar'
+                  ? presetVal
+                  : undefined;
+
+              const proxied = await OffloadedPathsCacheService.fetchProxiedCloudAsset({
+                relativePath: cleanPath,
+                preset: validPreset,
+                version: offloadedState.version,
+                deliveryTypeHint: isPrivateChat ? 'authenticated' : offloadedState.deliveryType,
+              });
+              if (proxied) {
+                reply
+                  .header('Content-Type', proxied.contentType || 'image/webp')
+                  .header('X-Media-Origin', 'website-proxy');
+                applyMediaResponseHeaders(reply, isPrivateChat);
+                if (proxied.expectedSize !== null && proxied.expectedSize > 0) {
+                  reply.header('Content-Length', proxied.expectedSize);
+                }
+                return req.method === 'HEAD' ? reply.code(200).send() : reply.send(proxied.stream);
+              }
+            } catch {
+              // Fall through to 404 if upstream cloud object does not exist or times out
+            }
           }
         }
       }
 
-      // 3. If target is a directory, look for image.webp inside
-      if (fs.existsSync(targetPath)) {
-        try {
-          if (fs.statSync(targetPath).isDirectory()) {
-            const indexFile = path.join(targetPath, 'image.webp');
-            if (fs.existsSync(indexFile)) {
-              targetPath = indexFile;
-            }
-          }
-        } catch {}
-      }
+      return reply.status(404).send({
+        success: false,
+        error: {
+          code: 'NOT_FOUND',
+          message: `Route ${req.method} ${req.url} not found`,
+        },
+      });
+    });
+  }, { prefix: '/media' });
 
-      // 4. Stream found file directly with proper content-type & CORS headers
-      if (fs.existsSync(targetPath)) {
-        try {
-          if (fs.statSync(targetPath).isFile()) {
-            const ext = path.extname(targetPath).toLowerCase();
-            const mimeTypes: Record<string, string> = {
-              '.webp': 'image/webp',
-              '.avif': 'image/avif',
-              '.jpg': 'image/jpeg',
-              '.jpeg': 'image/jpeg',
-              '.png': 'image/png',
-              '.svg': 'image/svg+xml',
-              '.gif': 'image/gif',
-              '.mp4': 'video/mp4',
-              '.pdf': 'application/pdf',
-            };
-            const contentType = mimeTypes[ext] || 'application/octet-stream';
-
-            reply
-              .header('Content-Type', contentType)
-              .header('Access-Control-Allow-Origin', '*')
-              .header('Cache-Control', 'public, max-age=2592000, immutable');
-
-            return reply.send(fs.createReadStream(targetPath));
-          }
-        } catch {}
-      }
-    }
-  });
-
-  // Authentication & Errors
-  await app.register(authPlugin);
+  // Error Handler (registered after scoped /media notFoundHandler)
   await app.register(errorHandlerPlugin);
 
   // Load Balancer Liveness Probe: Fast zero-overhead check for load balancers (AWS ALB, NGINX, Traefik)
@@ -315,6 +544,7 @@ export async function buildApp(): Promise<FastifyInstance> {
     await api.register(chatAdminRoutes, { prefix: '/admin/chat' });
     await api.register(uploadRoutes, { prefix: '/uploads' });
     await api.register(mediaRoutes, { prefix: '/media' });
+    await api.register(cloudinaryWebhookRoutes, { prefix: '/webhooks' });
     await api.register(notificationRoutes, { prefix: '/notifications' });
     await api.register(revenueRoutes, { prefix: '/revenue' });
     await api.register(bannerRoutes, { prefix: '/banners' });

@@ -165,9 +165,9 @@ export const WishlistModal: React.FC<WishlistModalProps> = ({
     if (Array.isArray(images) && images.length > 0) {
       const coverObj = images.find((img: any) => img?.isCover) || images[0];
       const raw =
+        coverObj?.thumbnailUrl ||
         coverObj?.url ||
         coverObj?.displayUrl ||
-        coverObj?.thumbnailUrl ||
         coverObj?.originalUrl ||
         coverObj?.mediaAsset?.storageKey ||
         (typeof coverObj === 'string' ? coverObj : null);
@@ -252,6 +252,8 @@ export const WishlistModal: React.FC<WishlistModalProps> = ({
                         <img
                           src={coverImage}
                           alt={ad.title}
+                          loading="lazy"
+                          decoding="async"
                           className="w-full h-full object-cover group-hover:scale-105 transition duration-300"
                           onError={(e) => {
                             (e.currentTarget as HTMLElement).style.display = 'none';

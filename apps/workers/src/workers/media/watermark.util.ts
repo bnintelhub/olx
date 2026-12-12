@@ -1,4 +1,8 @@
 import sharp from 'sharp';
+import {
+  MediaImageProfile,
+  resolveMediaImageProfile,
+} from '@olx/shared';
 
 const WATERMARK_VIEWBOX_WIDTH = 226;
 const WATERMARK_VIEWBOX_HEIGHT = 64;
@@ -21,6 +25,7 @@ export interface WatermarkPlacement {
 
 export interface ProcessedImageResult {
   webpBuffer: Buffer;
+  thumbBuffer?: Buffer;
   width: number;
   height: number;
 }
@@ -146,15 +151,31 @@ export function buildBlxOrbitWatermarkSvg(width: number, height: number): string
   ].join('');
 }
 
-// Normalizes EXIF rotation/colorspace, optionally applies the BLX Orbit overlay, and encodes to WebP
+// Resizes by profile, normalizes EXIF/colorspace, optionally applies BLX Orbit watermark, and encodes compact WebP
 export async function processImageBuffer(
   fileBuffer: Buffer,
-  options: { applyWatermark?: boolean } = {}
+  options: {
+    applyWatermark?: boolean;
+    profile?: MediaImageProfile;
+    generateThumb?: boolean;
+  } = {}
 ): Promise<ProcessedImageResult> {
-  const { data, info } = await sharp(fileBuffer, { failOn: 'error', limitInputPixels: 64000000 })
-    .rotate()
+  const profile =
+    options.profile ||
+    resolveMediaImageProfile(options.applyWatermark ? 'LISTING' : undefined);
+
+  const source = sharp(fileBuffer, { failOn: 'error', limitInputPixels: 64000000 }).rotate();
+  const sourceMeta = await source.metadata();
+
+  const { data, info } = await source
+    .resize({
+      width: profile.maxWidth,
+      height: profile.maxHeight,
+      fit: profile.fit,
+      withoutEnlargement: true,
+      position: 'centre',
+    })
     .toColorspace('srgb')
-    .ensureAlpha()
     .raw()
     .toBuffer({ resolveWithObject: true });
 
@@ -165,7 +186,9 @@ export async function processImageBuffer(
     raw: { width, height, channels: info.channels },
   });
 
+  // Only keep/add alpha channel when compositing watermark or preserving PNG/WebP transparency
   if (options.applyWatermark) {
+    basePipeline.ensureAlpha();
     const placement = calculateWatermarkPlacement(width, height);
     if (placement) {
       const svgMarkup = buildBlxOrbitWatermarkSvg(
@@ -185,15 +208,33 @@ export async function processImageBuffer(
         },
       ]);
     }
+  } else if (profile.preserveTransparency && sourceMeta.hasAlpha && info.channels < 4) {
+    basePipeline.ensureAlpha();
   }
 
   const webpBuffer = await basePipeline
-    .webp({ quality: 100, effort: 3 })
+    .webp({ quality: profile.quality, effort: 4, smartSubsample: true })
     .toBuffer();
 
   if (!webpBuffer || webpBuffer.length === 0) {
     throw new Error('Image optimization resulted in empty (0 bytes) file');
   }
 
-  return { webpBuffer, width, height };
+  let thumbBuffer: Buffer | undefined;
+  const shouldGenerateThumb = options.generateThumb ?? Boolean(profile.generateThumb);
+  if (shouldGenerateThumb) {
+    thumbBuffer = await sharp(webpBuffer)
+      .resize({
+        width: profile.thumbMaxWidth || 480,
+        withoutEnlargement: true,
+      })
+      .webp({
+        quality: profile.thumbQuality || 75,
+        effort: 4,
+        smartSubsample: true,
+      })
+      .toBuffer();
+  }
+
+  return { webpBuffer, thumbBuffer, width, height };
 }

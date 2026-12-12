@@ -20,15 +20,18 @@ const HeroBannerMedia: React.FC<HeroBannerMediaProps> = ({
 }) => {
   const [failedKey, setFailedKey] = useState<string | null>(null);
   const mediaKey = `${isVideo ? 'v' : 'i'}:${desktopMedia}:${mobileMedia}`;
-  const primaryUrl = isVideo ? mobileMedia || desktopMedia : desktopMedia || mobileMedia;
+  const hasFailed = failedKey === mediaKey;
+  const resolvedDesktop = hasFailed ? '/bannerImage.webp' : desktopMedia || mobileMedia;
+  const resolvedMobile = hasFailed ? '/indian-banner.webp' : mobileMedia;
+  const primaryUrl = isVideo && !hasFailed ? mobileMedia || desktopMedia : resolvedDesktop;
 
-  if (!primaryUrl || failedKey === mediaKey) {
+  if (!primaryUrl) {
     return null;
   }
 
   return (
     <div className="absolute inset-0 z-0 overflow-hidden pointer-events-none">
-      {isVideo ? (
+      {isVideo && !hasFailed ? (
         <video
           src={primaryUrl}
           autoPlay
@@ -40,10 +43,12 @@ const HeroBannerMedia: React.FC<HeroBannerMediaProps> = ({
         />
       ) : (
         <picture>
-          {mobileMedia && <source media="(max-width: 639px)" srcSet={mobileMedia} />}
+          {resolvedMobile && <source media="(max-width: 639px)" srcSet={resolvedMobile} />}
           <img
-            src={desktopMedia || mobileMedia}
+            src={resolvedDesktop}
             alt={title || 'Marketplace Promotion'}
+            fetchPriority="high"
+            decoding="async"
             onError={() => setFailedKey(mediaKey)}
             className="w-full h-full object-cover object-center sm:object-right transition-transform duration-700"
           />
@@ -67,10 +72,25 @@ export interface HeroBannerProps {
   onOpenPostAd?: () => void;
 }
 
+const FALLBACK_HERO_BANNER: BannerItem = {
+  id: 'default-home-hero',
+  title: 'Buy & Sell Locally Across India',
+  subtitle: 'Verified pre-owned cars, bikes, electronics & homes with direct chat',
+  ctaText: 'Browse Deals',
+  targetUrl: '/search',
+  position: 'HOME_HERO',
+  mediaType: 'IMAGE',
+  desktopMediaUrl: '/bannerImage.webp',
+  mobileMediaUrl: '/indian-banner.webp',
+  locationText: 'All India',
+  categoryText: 'Marketplace',
+  priority: 0,
+};
+
 export const HeroBanner: React.FC<HeroBannerProps> = ({ onOpenPostAd }) => {
   const navigate = useNavigate();
   const { user, openAuthModal } = useAuthStore();
-  const { data: activeBanners = [], isLoading } = useBannersQuery('HOME_HERO');
+  const { data: fetchedBanners = [], isLoading } = useBannersQuery('HOME_HERO');
 
   const [activeBannerIndex, setActiveBannerIndex] = useState(0);
   const [isHovered, setIsHovered] = useState(false);
@@ -80,17 +100,19 @@ export const HeroBanner: React.FC<HeroBannerProps> = ({ onOpenPostAd }) => {
   const trackedImpressions = useRef<Set<string>>(new Set());
   const rafId = useRef<number | null>(null);
 
-  const safeBannerIndex = activeBanners.length > 0 ? activeBannerIndex % activeBanners.length : 0;
+  const hasScheduledBanners = fetchedBanners.length > 0;
+  const activeBanners = hasScheduledBanners ? fetchedBanners : [FALLBACK_HERO_BANNER];
+  const safeBannerIndex = activeBannerIndex % activeBanners.length;
   // Current active promo banner
-  const currentPromo: BannerItem | undefined = activeBanners[safeBannerIndex];
+  const currentPromo: BannerItem = activeBanners[safeBannerIndex];
 
-  // Record impression for the active promotional banner once
+  // Record impression for scheduled backend promotional banners once
   useEffect(() => {
-    if (currentPromo && !trackedImpressions.current.has(currentPromo.id)) {
+    if (hasScheduledBanners && currentPromo?.id && !trackedImpressions.current.has(currentPromo.id)) {
       trackedImpressions.current.add(currentPromo.id);
       recordBannerImpression(currentPromo.id);
     }
-  }, [currentPromo]);
+  }, [hasScheduledBanners, currentPromo]);
 
   // Smooth auto-advance carousel (paused on hover so user can read / interact)
   useEffect(() => {
@@ -148,14 +170,11 @@ export const HeroBanner: React.FC<HeroBannerProps> = ({ onOpenPostAd }) => {
     );
   }
 
-  // If no active banners exist, remain blank
-  if (!currentPromo || activeBanners.length === 0) {
-    return null;
-  }
-
   const handleBannerClick = () => {
     if (!currentPromo) return;
-    recordBannerClick(currentPromo.id);
+    if (hasScheduledBanners) {
+      recordBannerClick(currentPromo.id);
+    }
     if (currentPromo.targetUrl) {
       if (currentPromo.targetUrl.startsWith('http')) {
         window.open(currentPromo.targetUrl, '_blank', 'noopener,noreferrer');

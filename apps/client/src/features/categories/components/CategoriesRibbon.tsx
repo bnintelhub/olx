@@ -115,6 +115,8 @@ export const CategoriesRibbon: React.FC = () => {
                               <img
                                 src={imgUrl!}
                                 alt={cat.name}
+                                loading="lazy"
+                                decoding="async"
                                 className="h-full w-full object-cover"
                                 onError={() => setFailedImages((prev) => ({ ...prev, [catKey]: true }))}
                               />

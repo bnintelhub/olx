@@ -20,3 +20,14 @@ export const updateListingImagesSchema = z.object({
 export type ListingImageItem = z.infer<typeof listingImageItemSchema>;
 export type UpdateListingImagesInput = z.infer<typeof updateListingImagesSchema>;
 
+export const clientErrorBeaconSchema = z.object({
+  path: z.string().min(1).max(300),
+  status: z.number().int().min(0).max(599).optional(),
+  error: z.string().max(240).optional(),
+});
+
+export const internalRollbackSchema = z.object({
+  reason: z.string().min(1).max(240).default('External health probe threshold breached'),
+});
+
+

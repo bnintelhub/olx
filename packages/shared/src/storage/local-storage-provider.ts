@@ -76,19 +76,35 @@ export class LocalStorageProvider implements StorageProvider {
     const tempPath = `${destinationPath}.${Date.now()}.${Math.random().toString(36).substring(2, 8)}.tmp`;
     let sizeBytes = 0;
 
-    if (Buffer.isBuffer(input.streamOrBuffer)) {
-      await fs.promises.writeFile(tempPath, input.streamOrBuffer);
-      sizeBytes = input.streamOrBuffer.length;
-    } else {
-      const writeStream = fs.createWriteStream(tempPath);
-      input.streamOrBuffer.on('data', (chunk: Buffer) => {
-        sizeBytes += chunk.length;
-      });
-      await pipeline(input.streamOrBuffer, writeStream);
-    }
+    try {
+      if (Buffer.isBuffer(input.streamOrBuffer)) {
+        await fs.promises.writeFile(tempPath, input.streamOrBuffer);
+        sizeBytes = input.streamOrBuffer.length;
+      } else {
+        const writeStream = fs.createWriteStream(tempPath);
+        input.streamOrBuffer.on('data', (chunk: Buffer) => {
+          sizeBytes += chunk.length;
+        });
+        await pipeline(input.streamOrBuffer, writeStream);
+      }
 
-    // Atomic move to destination
-    await fs.promises.rename(tempPath, destinationPath);
+      // Atomic move to destination (on Windows EPERM/EBUSY lock over existing file, overwrite directly)
+      try {
+        await fs.promises.rename(tempPath, destinationPath);
+      } catch (err: any) {
+        if ((err?.code === 'EPERM' || err?.code === 'EBUSY') && Buffer.isBuffer(input.streamOrBuffer)) {
+          await fs.promises.writeFile(destinationPath, input.streamOrBuffer);
+        } else if (err?.code === 'EPERM' || err?.code === 'EBUSY') {
+          await fs.promises.copyFile(tempPath, destinationPath);
+        } else {
+          throw err;
+        }
+      }
+    } finally {
+      if (fs.existsSync(tempPath)) {
+        await fs.promises.unlink(tempPath).catch(() => {});
+      }
+    }
 
     return {
       key: input.destinationKey.replace(/^[/\\]+/, '').replace(/\\/g, '/'),

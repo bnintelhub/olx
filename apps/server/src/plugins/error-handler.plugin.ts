@@ -2,6 +2,7 @@ import { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import fp from 'fastify-plugin';
 import { ZodError } from 'zod';
 import { AppError } from '../shared/errors/app-error';
+import { redactSensitiveData, redactStringSecrets } from '@olx/shared';
 
 export const errorHandlerPlugin = fp(async (fastify: FastifyInstance) => {
   fastify.setErrorHandler((error, request: FastifyRequest, reply: FastifyReply) => {
@@ -73,13 +74,13 @@ export const errorHandlerPlugin = fp(async (fastify: FastifyInstance) => {
     }
 
     // Fallback 500
-    request.log.error(error);
+    request.log.error(redactSensitiveData(error));
     return reply.status(500).send({
       success: false,
       error: {
         code: 'INTERNAL_SERVER_ERROR',
         message: 'An unexpected internal server error occurred',
-        details: process.env.NODE_ENV === 'development' ? err.message : null,
+        details: process.env.NODE_ENV === 'development' ? redactStringSecrets(err.message) : null,
       },
       meta: { timestamp, path: request.url, requestId },
     });

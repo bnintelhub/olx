@@ -443,6 +443,15 @@ model MediaAsset {
   variants Json?
   metadata Json?
 
+  // Step 2: Additive storage/offload tracking (relative paths only, default disk)
+  path              String?   @unique @db.VarChar(500)
+  storage           String    @default("disk") @db.VarChar(20)
+  cloudPublicId     String?   @map("cloud_public_id") @db.VarChar(500)
+  cloudVersion      String?   @map("cloud_version") @db.VarChar(64)
+  cloudDeliveryType String?   @default("upload") @map("cloud_delivery_type") @db.VarChar(20)
+  lastAccessedAt    DateTime? @map("last_accessed_at")
+  localDeletedAt    DateTime? @map("local_deleted_at")
+
   processingStartedAt DateTime? @map("processing_started_at")
   processedAt         DateTime? @map("processed_at")
 
@@ -464,6 +473,10 @@ model MediaAsset {
   @@index([entityType, entityId])
   @@index([status, createdAt])
   @@index([checksum])
+  @@index([storage])
+  @@index([cloudPublicId])
+  @@index([lastAccessedAt])
+  @@index([storage, localDeletedAt, lastAccessedAt])
   @@map("media_assets")
 }
 
@@ -994,4 +1007,91 @@ model RecommendationCandidate {
   @@index([userId, score])
   @@index([expiresAt])
   @@map("recommendation_candidates")
+}
+
+// ============================================================================
+// MEDIA STORAGE & CLOUDINARY OFFLOAD FOUNDATION (Additive, Flags Default OFF)
+// ============================================================================
+
+model MediaSettings {
+  id                          String    @id @default("default") @db.VarChar(36)
+  storageMode                 String    @default("disk") @map("storage_mode") @db.VarChar(20)
+  servingMode                 String    @default("disk") @map("serving_mode") @db.VarChar(20)
+  canaryPercent               Int       @default(0) @map("canary_percent")
+  teamOnlyServing             Boolean   @default(false) @map("team_only_serving")
+  autoThresholdsEnabled       Boolean   @default(false) @map("auto_thresholds_enabled")
+  diskWarnPercent             Int       @default(80) @map("disk_warn_percent")
+  diskOffloadNewPercent       Int       @default(90) @map("disk_offload_new_percent")
+  diskResumePercent           Int       @default(70) @map("disk_resume_percent")
+  diskEmergencyMigratePercent Int       @default(95) @map("disk_emergency_migrate_percent")
+  localDeleteGraceDays        Int       @default(7) @map("local_delete_grace_days")
+  localDiskCapBytes           BigInt    @default(5368709120) @map("local_disk_cap_bytes")
+  cloudName                   String?   @map("cloud_name") @db.VarChar(120)
+  encryptedApiKey             String?   @map("encrypted_api_key") @db.Text
+  encryptedApiSecret          String?   @map("encrypted_api_secret") @db.Text
+  credentialKeyVersion        String?   @map("credential_key_version") @db.VarChar(20)
+  credentialsConfigured       Boolean   @default(false) @map("credentials_configured")
+  lastConnectionTestAt        DateTime? @map("last_connection_test_at")
+  lastConnectionTestOk        Boolean?  @map("last_connection_test_ok")
+  optimizationFormat          String    @default("auto") @map("optimization_format") @db.VarChar(20)
+  optimizationQuality         Int       @default(80) @map("optimization_quality")
+  smartCompression            Boolean   @default(true) @map("smart_compression")
+  maxResizeWidth              Int       @default(1920) @map("max_resize_width")
+  maxResizeHeight             Int       @default(1920) @map("max_resize_height")
+  transformationConfig        Json?     @map("transformation_config")
+  proxyThroughWebsite         Boolean   @default(true) @map("proxy_through_website")
+  cloudinaryAccessType        String    @default("authenticated") @map("cloudinary_access_type") @db.VarChar(20)
+  teamIpAllowlist             Json?     @map("team_ip_allowlist")
+  hysteresisCloudActive       Boolean   @default(false) @map("hysteresis_cloud_active")
+  cloudinaryHealthy           Boolean   @default(true) @map("cloudinary_healthy")
+  lastHealthCheckAt           DateTime? @map("last_health_check_at")
+  lastHealthError             String?   @map("last_health_error") @db.VarChar(255)
+  updatedBy                   String?   @map("updated_by") @db.VarChar(36)
+  createdAt                   DateTime  @default(now()) @map("created_at")
+  updatedAt                   DateTime  @updatedAt @map("updated_at")
+
+  @@map("media_settings")
+}
+
+model MediaMigrationJob {
+  id             String    @id @default(uuid()) @db.VarChar(36)
+  jobType        String    @map("job_type") @db.VarChar(30)
+  status         String    @default("PENDING") @db.VarChar(20)
+  dryRun         Boolean   @default(false) @map("dry_run")
+  totalFiles     Int       @default(0) @map("total_files")
+  totalBytes     BigInt    @default(0) @map("total_bytes")
+  processedFiles Int       @default(0) @map("processed_files")
+  succeededFiles Int       @default(0) @map("succeeded_files")
+  failedFiles    Int       @default(0) @map("failed_files")
+  skippedFiles   Int       @default(0) @map("skipped_files")
+  lastCursorId   String?   @map("last_cursor_id") @db.VarChar(36)
+  batchSize      Int       @default(50) @map("batch_size")
+  delayMs        Int       @default(50) @map("delay_ms")
+  filters        Json?
+  errorSummary   Json?     @map("error_summary")
+  createdBy      String?   @map("created_by") @db.VarChar(36)
+  startedAt      DateTime? @map("started_at")
+  finishedAt     DateTime? @map("finished_at")
+  createdAt      DateTime  @default(now()) @map("created_at")
+  updatedAt      DateTime  @updatedAt @map("updated_at")
+
+  @@index([status, createdAt])
+  @@index([jobType, status])
+  @@map("media_migration_jobs")
+}
+
+model MediaAuditLog {
+  id          String   @id @default(uuid()) @db.VarChar(36)
+  actorUserId String?  @map("actor_user_id") @db.VarChar(36)
+  action      String   @db.VarChar(100)
+  targetType  String   @map("target_type") @db.VarChar(40)
+  targetId    String?  @map("target_id") @db.VarChar(100)
+  details     Json?
+  ipAddress   String?  @map("ip_address") @db.VarChar(45)
+  createdAt   DateTime @default(now()) @map("created_at")
+
+  @@index([action, createdAt])
+  @@index([actorUserId, createdAt])
+  @@index([targetType, targetId])
+  @@map("media_audit_log")
 }

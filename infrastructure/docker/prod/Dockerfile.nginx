@@ -2,7 +2,8 @@ FROM nginx:alpine
 
 RUN apk add --no-cache openssl \
   && rm -f /etc/nginx/conf.d/default.conf \
-  && mkdir -p /etc/nginx/ssl \
+  && mkdir -p /etc/nginx/ssl /etc/nginx/media /var/www/olx-media /var/cache/nginx/media \
+  && ln -sfn /data/olx-media /var/www/olx-media/media \
   && openssl req -x509 -nodes -days 3650 -newkey rsa:2048 \
     -keyout /etc/nginx/ssl/privkey.pem \
     -out /etc/nginx/ssl/fullchain.pem \
@@ -10,6 +11,7 @@ RUN apk add --no-cache openssl \
 
 COPY infrastructure/nginx/nginx.conf /etc/nginx/nginx.conf
 COPY infrastructure/nginx/nginx.prod.conf /etc/nginx/conf.d/default.conf
+COPY infrastructure/nginx/media /etc/nginx/media
 
 EXPOSE 80 443
 

@@ -16,6 +16,62 @@ import {
 } from '../../shared/utils/media-url.util';
 import { writeAuditLog } from '../../shared/utils/audit.util';
 import { AdminMediaQueryInput, UpdateMediaMetadataInput } from './admin.media.schema';
+import { MediaSettingsService } from '../media/media-settings.service';
+
+function resolveMediaPresentation(
+  m: {
+    storage?: string | null;
+    storageKey: string;
+    path?: string | null;
+    cloudPublicId?: string | null;
+    cloudVersion?: string | null;
+    cloudDeliveryType?: string | null;
+    localDeletedAt?: Date | null;
+    variants?: unknown;
+  },
+  cloudName: string | null,
+  proxyThroughWebsite = true
+) {
+  const publicVariants = toPublicMediaVariants(m.variants);
+  const singleUrl = publicVariants.url || publicVariants.image || (m.storageKey ? toPublicMediaUrl(m.storageKey) : null);
+  let thumbUrl = publicVariants.thumb || publicVariants.thumbnail || publicVariants.card || singleUrl;
+
+  const isCloudOnly = m.storage === 'cloudinary';
+  const isMirrored = m.storage === 'both' || (!isCloudOnly && Boolean(m.cloudPublicId));
+  const effectiveStorage: 'disk' | 'cloudinary' | 'both' = isCloudOnly ? 'cloudinary' : isMirrored ? 'both' : 'disk';
+  const storageLocation =
+    effectiveStorage === 'cloudinary'
+      ? 'Cloudinary'
+      : effectiveStorage === 'both'
+      ? 'Disk + Cloudinary'
+      : 'Local Disk';
+
+  const relPath = (m.path || m.storageKey || '').replace(/^\/+/, '');
+  const websiteOriginalUrl = relPath ? `/media/${relPath}` : singleUrl;
+  let cloudinaryUrl: string | null = null;
+  let cloudOriginMasked: string | null = null;
+
+  if ((effectiveStorage === 'cloudinary' || effectiveStorage === 'both') && m.cloudPublicId) {
+    cloudOriginMasked = `${m.cloudDeliveryType === 'authenticated' ? 'auth://' : 'cloud://'}${m.cloudPublicId}`;
+    if (!proxyThroughWebsite && cloudName) {
+      const ext = path.posix.extname(relPath).replace(/^\./, '') || 'webp';
+      const ver = m.cloudVersion ? `v${String(m.cloudVersion).replace(/^v/, '')}/` : '';
+      cloudinaryUrl = `https://res.cloudinary.com/${encodeURIComponent(cloudName)}/image/upload/${ver}${m.cloudPublicId}.${ext}`;
+      thumbUrl = `https://res.cloudinary.com/${encodeURIComponent(cloudName)}/image/upload/w_320,h_320,c_limit,f_auto,q_60/${ver}${m.cloudPublicId}.${ext}`;
+    } else if (websiteOriginalUrl) {
+      thumbUrl = `${websiteOriginalUrl}?preset=thumb`;
+    }
+  }
+
+  return {
+    singleUrl: !proxyThroughWebsite && isCloudOnly && cloudinaryUrl ? cloudinaryUrl : websiteOriginalUrl,
+    thumbUrl,
+    cloudinaryUrl,
+    cloudOriginMasked,
+    storage: effectiveStorage,
+    storageLocation,
+  };
+}
 
 function getMimeTypeFromExt(ext: string): string {
   const map: Record<string, string> = {
@@ -131,13 +187,75 @@ export async function deletePhysicalMedia(media: {
 export class AdminMediaService {
   private static isSyncingBanners = false;
 
+  // Links active Profile.avatarUrl entries to their MediaAsset rows and returns active asset IDs
+  private static async syncActiveAvatarAssets(): Promise<Set<string>> {
+    const activeAssetIds = new Set<string>();
+    try {
+      const activeAvatars = await prisma.profile.findMany({
+        where: { avatarUrl: { not: null } },
+        select: { userId: true, avatarUrl: true },
+      });
+      if (activeAvatars.length === 0) return activeAssetIds;
+
+      const byMediaId = new Map<string, string>();
+      const byStorageKey = new Map<string, string>();
+
+      for (const profile of activeAvatars) {
+        if (!profile.avatarUrl) continue;
+        const match = profile.avatarUrl.match(/med_[a-zA-Z0-9]+/);
+        if (match) {
+          byMediaId.set(match[0], profile.userId);
+        }
+        const cleaned = cleanStorageKey(profile.avatarUrl);
+        if (cleaned) {
+          byStorageKey.set(cleaned, profile.userId);
+        }
+      }
+
+      if (byMediaId.size === 0 && byStorageKey.size === 0) {
+        return activeAssetIds;
+      }
+
+      const candidates = await prisma.mediaAsset.findMany({
+        where: {
+          OR: [
+            ...(byMediaId.size > 0 ? [{ id: { in: Array.from(byMediaId.keys()) } }] : []),
+            ...(byStorageKey.size > 0 ? [{ storageKey: { in: Array.from(byStorageKey.keys()) } }] : []),
+          ],
+        },
+        select: { id: true, storageKey: true, entityType: true, entityId: true },
+      });
+
+      for (const asset of candidates) {
+        activeAssetIds.add(asset.id);
+        const ownerUserId =
+          byMediaId.get(asset.id) ||
+          (asset.storageKey ? byStorageKey.get(cleanStorageKey(asset.storageKey)) : undefined);
+        if (ownerUserId && (asset.entityType !== 'USER' || asset.entityId !== ownerUserId)) {
+          await prisma.mediaAsset
+            .update({
+              where: { id: asset.id },
+              data: { entityType: 'USER', entityId: ownerUserId },
+            })
+            .catch(() => {});
+        }
+      }
+    } catch {
+      // Keep dashboard and cleanup resilient if avatar sync fails
+    }
+    return activeAssetIds;
+  }
+
   // Aggregates platform storage usage, WebP tier statistics, and sync status for admin dashboard
   static async getOverview() {
+    const activeAvatarIds = await this.syncActiveAvatarAssets();
+
     const [
       totalFiles,
       sizeAgg,
       statusCounts,
       scopeCounts,
+      scopeStorageCounts,
       mimeTypeCounts,
       unattachedOrphanCount,
       zeroByteCount,
@@ -159,20 +277,27 @@ export class AdminMediaService {
         _sum: { sizeBytes: true },
       }),
       prisma.mediaAsset.groupBy({
+        by: ['entityType', 'storage'],
+        where: { deletedAt: null },
+        _count: { id: true },
+        _sum: { sizeBytes: true },
+      }),
+      prisma.mediaAsset.groupBy({
         by: ['mimeType'],
         _count: { id: true },
       }),
-      // Count genuine unattached orphans (not attached to any category, ad listing, banner, or chat message)
+      // Count genuine unattached orphans (excluding linked entities, chats, and active user avatars)
       prisma.mediaAsset.count({
         where: {
           categories: { none: {} },
           adImages: { none: {} },
           banners: { none: {} },
           messages: { none: {} },
-          NOT: {
-            entityType: 'CHAT',
-            entityId: { not: null },
-          },
+          NOT: [
+            { entityType: 'CHAT', entityId: { not: null } },
+            { entityType: 'USER', entityId: { not: null } },
+            ...(activeAvatarIds.size > 0 ? [{ id: { in: Array.from(activeAvatarIds) } }] : []),
+          ],
         },
       }),
       // Count 0-byte corrupt assets (not true image files)
@@ -231,6 +356,103 @@ export class AdminMediaService {
       };
     });
 
+    // Per-scope Local vs Cloud distribution so admins see exact share (e.g., Categories Local % vs Cloud %)
+    const shareMap = new Map<
+      string,
+      {
+        scope: string;
+        name: string;
+        color: string;
+        totalCount: number;
+        totalBytes: number;
+        diskOnlyCount: number;
+        bothCount: number;
+        cloudOnlyCount: number;
+        localCount: number;
+        localBytes: number;
+        cloudCount: number;
+        cloudBytes: number;
+      }
+    >();
+
+    let overallTotalCount = 0;
+    let overallLocalCount = 0;
+    let overallCloudCount = 0;
+    let overallBothCount = 0;
+    let overallLocalBytes = 0;
+    let overallCloudBytes = 0;
+
+    for (const row of scopeStorageCounts) {
+      const meta = scopeLabels[row.entityType] || { label: row.entityType, color: '#6b7280' };
+      const count = row._count.id;
+      const bytes = Number(row._sum.sizeBytes || 0);
+      const entry = shareMap.get(row.entityType) ?? {
+        scope: row.entityType,
+        name: meta.label,
+        color: meta.color,
+        totalCount: 0,
+        totalBytes: 0,
+        diskOnlyCount: 0,
+        bothCount: 0,
+        cloudOnlyCount: 0,
+        localCount: 0,
+        localBytes: 0,
+        cloudCount: 0,
+        cloudBytes: 0,
+      };
+
+      entry.totalCount += count;
+      entry.totalBytes += bytes;
+      overallTotalCount += count;
+
+      if (row.storage === 'cloudinary') {
+        entry.cloudOnlyCount += count;
+        entry.cloudCount += count;
+        entry.cloudBytes += bytes;
+        overallCloudCount += count;
+        overallCloudBytes += bytes;
+      } else if (row.storage === 'both') {
+        entry.bothCount += count;
+        entry.localCount += count;
+        entry.cloudCount += count;
+        entry.localBytes += bytes;
+        entry.cloudBytes += bytes;
+        overallBothCount += count;
+        overallLocalCount += count;
+        overallCloudCount += count;
+        overallLocalBytes += bytes;
+        overallCloudBytes += bytes;
+      } else {
+        entry.diskOnlyCount += count;
+        entry.localCount += count;
+        entry.localBytes += bytes;
+        overallLocalCount += count;
+        overallLocalBytes += bytes;
+      }
+
+      shareMap.set(row.entityType, entry);
+    }
+
+    const storageShareByScope = Array.from(shareMap.values()).map((s) => ({
+      ...s,
+      formattedTotal: formatBytes(s.totalBytes),
+      formattedLocal: formatBytes(s.localBytes),
+      formattedCloud: formatBytes(s.cloudBytes),
+      localPercent: s.totalCount > 0 ? Math.round((s.localCount / s.totalCount) * 100) : 0,
+      cloudPercent: s.totalCount > 0 ? Math.round((s.cloudCount / s.totalCount) * 100) : 0,
+    }));
+
+    const storageShareSummary = {
+      totalCount: overallTotalCount,
+      localCount: overallLocalCount,
+      cloudCount: overallCloudCount,
+      bothCount: overallBothCount,
+      localPercent: overallTotalCount > 0 ? Math.round((overallLocalCount / overallTotalCount) * 100) : 0,
+      cloudPercent: overallTotalCount > 0 ? Math.round((overallCloudCount / overallTotalCount) * 100) : 0,
+      localBytesFormatted: formatBytes(overallLocalBytes),
+      cloudBytesFormatted: formatBytes(overallCloudBytes),
+    };
+
     // Automatically synchronize banner assets from persistent disk
     await this.syncBannerMediaAssets().catch(() => {});
 
@@ -254,12 +476,14 @@ export class AdminMediaService {
         publicUrl: process.env.MEDIA_PUBLIC_BASE_URL || 'http://localhost/media',
       },
       diskBreakdown,
+      storageShareByScope,
+      storageShareSummary,
       optimizationTier: {
-        tier: 'Single Source of Truth (100% Quality WebP)',
+        tier: 'Resource-Aware WebP Compression',
         variantsPerImage: 1,
-        variantSpecs: ['1x WebP Master (Quality 100)'],
-        compressionAlgorithm: 'Sharp Libvips (WebP 100Q)',
-        estimatedStorageSaved: 'Zero Multi-Tier Overhead',
+        variantSpecs: ['Category: 256px WebP', 'Avatar: 320px WebP', 'Listing: 1280px + 480px thumb', 'Banner: 1600px WebP'],
+        compressionAlgorithm: 'Sharp Libvips (WebP q75-q82)',
+        estimatedStorageSaved: 'Resource-Scaled WebP Profiles',
       },
       statusBreakdown: statusCounts.reduce((acc, curr) => {
         acc[curr.status] = curr._count.id;
@@ -282,7 +506,7 @@ export class AdminMediaService {
         cleanupEndpoint: '/api/v1/admin/media/cleanup-orphans',
       },
       recentUploads: recentUploads.map((m) => {
-        const variants = (m.variants as any) || {};
+        const publicVariants = toPublicMediaVariants(m.variants);
         return {
           id: m.id,
           originalName: m.originalName,
@@ -291,7 +515,13 @@ export class AdminMediaService {
           fileSizeFormatted: formatBytes(Number(m.sizeBytes)),
           status: m.status,
           scope: m.entityType === 'USER' ? 'PROFILE' : m.entityType,
-          thumbnailUrl: variants.thumbnail || variants.card || variants.large || null,
+          thumbnailUrl:
+            publicVariants.thumb ||
+            publicVariants.thumbnail ||
+            publicVariants.card ||
+            publicVariants.url ||
+            publicVariants.image ||
+            null,
           createdAt: m.createdAt,
         };
       }),
@@ -300,39 +530,15 @@ export class AdminMediaService {
 
   // Lists all media records with filtering, search, pagination, and uploader associations
   static async getAllMedia(query: AdminMediaQueryInput) {
-    const { page, limit, status, scope, mimeType, search, userId, sortBy, sortOrder } = query;
+    const { page, limit, status, storage, scope, mimeType, search, userId, sortBy, sortOrder } = query;
 
     // Automatically synchronize banner assets from persistent disk if querying banners or all
     if (scope === 'BANNER' || scope === 'ALL' || !scope) {
       await this.syncBannerMediaAssets().catch(() => {});
     }
 
-    // Auto-heal any media asset that is actively used as a user profile avatar
-    try {
-      const activeAvatars = await prisma.profile.findMany({
-        where: { avatarUrl: { not: null } },
-        select: { userId: true, avatarUrl: true },
-      });
-      for (const p of activeAvatars) {
-        if (!p.avatarUrl) continue;
-        const match = p.avatarUrl.match(/med_[a-zA-Z0-9]+/);
-        if (match) {
-          await prisma.mediaAsset.updateMany({
-            where: {
-              OR: [
-                { id: match[0] },
-                { storageKey: { contains: match[0] } },
-              ],
-              entityType: 'LISTING',
-            },
-            data: {
-              entityType: 'USER',
-              entityId: p.userId,
-            },
-          });
-        }
-      }
-    } catch {}
+    // Ensure active user profile avatars are linked so they are never classified as unattached orphans
+    const activeAvatarIds = await this.syncActiveAvatarAssets();
 
     const skip = (page - 1) * limit;
 
@@ -340,9 +546,20 @@ export class AdminMediaService {
     if (status && status !== 'ALL') {
       where.status = status;
     }
+    if (storage && storage !== 'ALL') {
+      where.storage = storage;
+    }
     if (scope && scope !== 'ALL') {
       if ((scope as string) === 'UNATTACHED') {
-        where.entityId = null;
+        where.categories = { none: {} };
+        where.adImages = { none: {} };
+        where.banners = { none: {} };
+        where.messages = { none: {} };
+        where.NOT = [
+          { entityType: 'CHAT', entityId: { not: null } },
+          { entityType: 'USER', entityId: { not: null } },
+          ...(activeAvatarIds.size > 0 ? [{ id: { in: Array.from(activeAvatarIds) } }] : []),
+        ];
       } else {
         const targetScope = (scope as string) === 'PROFILE' ? 'USER' : scope;
         where.entityType = targetScope;
@@ -366,7 +583,7 @@ export class AdminMediaService {
 
     const sortField = (sortBy as string) === 'fileSize' ? 'sizeBytes' : sortBy;
 
-    const [totalItems, items] = await Promise.all([
+    const [totalItems, items, mediaSettings] = await Promise.all([
       prisma.mediaAsset.count({ where }),
       prisma.mediaAsset.findMany({
         where,
@@ -388,17 +605,17 @@ export class AdminMediaService {
           },
         },
       }),
+      MediaSettingsService.getSettings(),
     ]);
 
     const formattedItems = items.map((m) => {
-      const publicVariants = toPublicMediaVariants(m.variants);
       const isZeroByte = Number(m.sizeBytes) <= 0;
       const effectiveStatus = isZeroByte && m.status === 'READY' ? 'FAILED' : m.status;
       const effectiveFailureReason = isZeroByte
         ? 'File is 0 bytes (corrupt or empty image)'
         : m.failureReason;
 
-      const singleUrl = publicVariants.url || publicVariants.image || (m.storageKey ? toPublicMediaUrl(m.storageKey) : null);
+      const pres = resolveMediaPresentation(m, mediaSettings.cloudName, mediaSettings.proxyThroughWebsite);
       return {
         id: m.id,
         originalName: m.originalName,
@@ -414,12 +631,23 @@ export class AdminMediaService {
         isAttached: Boolean(m.entityId),
         attachedToId: m.entityId,
         diskPath: m.storageKey,
-        storageLocation: 'Local Disk',
-        url: singleUrl,
-        variants: { url: singleUrl },
-        thumbnailUrl: singleUrl,
-        displayUrl: singleUrl,
-        largeUrl: singleUrl,
+        path: m.path || m.storageKey,
+        storage: pres.storage,
+        cloudPublicId: m.cloudPublicId,
+        cloudVersion: m.cloudVersion,
+        cloudinaryUrl: pres.cloudinaryUrl,
+        cloudOriginMasked: pres.cloudOriginMasked,
+        lastAccessedAt: m.lastAccessedAt,
+        localDeletedAt: m.localDeletedAt,
+        storageLocation: pres.storageLocation,
+        url: pres.singleUrl,
+        variants: {
+          url: pres.singleUrl,
+          ...(pres.thumbUrl && pres.thumbUrl !== pres.singleUrl ? { thumb: pres.thumbUrl } : {}),
+        },
+        thumbnailUrl: pres.thumbUrl,
+        displayUrl: pres.singleUrl,
+        largeUrl: pres.singleUrl,
         uploader: {
           id: m.owner.id,
           email: m.owner.email,
@@ -480,9 +708,8 @@ export class AdminMediaService {
       throw new AppError(404, 'MEDIA_NOT_FOUND', `Media record "${id}" was not found`);
     }
 
-    const publicVariants = toPublicMediaVariants(media.variants);
-
-    const singleUrl = publicVariants.url || publicVariants.image || (media.storageKey ? toPublicMediaUrl(media.storageKey) : null);
+    const mediaSettings = await MediaSettingsService.getSettings();
+    const pres = resolveMediaPresentation(media, mediaSettings.cloudName, mediaSettings.proxyThroughWebsite);
 
     return {
       id: media.id,
@@ -497,15 +724,26 @@ export class AdminMediaService {
       isAttached: Boolean(media.entityId),
       attachedToId: media.entityId,
       diskPath: media.storageKey,
-      storageLocation: 'Local Disk',
+      path: media.path || media.storageKey,
+      storage: pres.storage,
+      cloudPublicId: media.cloudPublicId,
+      cloudVersion: media.cloudVersion,
+      cloudinaryUrl: pres.cloudinaryUrl,
+      cloudOriginMasked: pres.cloudOriginMasked,
+      lastAccessedAt: media.lastAccessedAt,
+      localDeletedAt: media.localDeletedAt,
+      storageLocation: pres.storageLocation,
       focalPoint: (media.metadata as any)?.focalPoint || { x: 0.5, y: 0.5 },
       blurhash: null,
       errorMessage: media.failureReason,
-      url: singleUrl,
-      variants: { url: singleUrl },
-      thumbnailUrl: singleUrl,
-      displayUrl: singleUrl,
-      largeUrl: singleUrl,
+      url: pres.singleUrl,
+      variants: {
+        url: pres.singleUrl,
+        ...(pres.thumbUrl && pres.thumbUrl !== pres.singleUrl ? { thumb: pres.thumbUrl } : {}),
+      },
+      thumbnailUrl: pres.thumbUrl,
+      displayUrl: pres.singleUrl,
+      largeUrl: pres.singleUrl,
       uploader: {
         id: media.owner.id,
         email: media.owner.email,
@@ -859,16 +1097,18 @@ export class AdminMediaService {
       failedCount++;
     }
 
-    // 5. Purge unattached orphaned media (older than gracePeriodHours)
+    // 5. Purge unattached orphaned media (older than gracePeriodHours), protecting active avatars
+    const activeAvatarIds = await this.syncActiveAvatarAssets();
     const unattachedWhere: any = {
       categories: { none: {} },
       adImages: { none: {} },
       banners: { none: {} },
       messages: { none: {} },
-      NOT: {
-        entityType: 'CHAT',
-        entityId: { not: null },
-      },
+      NOT: [
+        { entityType: 'CHAT', entityId: { not: null } },
+        { entityType: 'USER', entityId: { not: null } },
+        ...(activeAvatarIds.size > 0 ? [{ id: { in: Array.from(activeAvatarIds) } }] : []),
+      ],
     };
 
     if (gracePeriodHours > 0) {
@@ -1056,51 +1296,48 @@ export class AdminMediaService {
     ]);
 
     const knownKeys = new Set<string>();
+    const knownBasenames = new Set<string>();
+    const knownMediaIds = new Set<string>();
+
+    const registerKnownReference = (raw?: string | null) => {
+      if (!raw || typeof raw !== 'string') return;
+      const clean = cleanStorageKey(raw).toLowerCase();
+      if (!clean) return;
+      knownKeys.add(clean);
+      const mediaMatch = clean.match(/med_[a-z0-9]+/);
+      if (mediaMatch) {
+        knownMediaIds.add(mediaMatch[0]);
+      }
+      const base = path.basename(clean);
+      // Avoid matching generic filenames like "image.webp" across unrelated directories
+      if (base && base !== 'image.webp' && base !== 'thumb.webp') {
+        knownBasenames.add(base);
+      }
+    };
 
     for (const a of allAssets) {
-      if (a.storageKey) {
-        const clean = cleanStorageKey(a.storageKey).toLowerCase();
-        knownKeys.add(clean);
-        knownKeys.add(path.basename(clean));
-      }
+      knownMediaIds.add(a.id.toLowerCase());
+      registerKnownReference(a.storageKey);
       if (a.variants && typeof a.variants === 'object') {
         for (const v of Object.values(a.variants)) {
           if (typeof v === 'string') {
-            const clean = cleanStorageKey(v).toLowerCase();
-            knownKeys.add(clean);
-            knownKeys.add(path.basename(clean));
+            registerKnownReference(v);
           }
         }
       }
     }
 
     for (const b of allBanners) {
-      if (b.desktopMediaUrl) {
-        const clean = cleanStorageKey(b.desktopMediaUrl).toLowerCase();
-        knownKeys.add(clean);
-        knownKeys.add(path.basename(clean));
-      }
-      if (b.mobileMediaUrl) {
-        const clean = cleanStorageKey(b.mobileMediaUrl).toLowerCase();
-        knownKeys.add(clean);
-        knownKeys.add(path.basename(clean));
-      }
+      registerKnownReference(b.desktopMediaUrl);
+      registerKnownReference(b.mobileMediaUrl);
     }
 
     for (const c of allCategories) {
-      if (c.iconUrl) {
-        const clean = cleanStorageKey(c.iconUrl).toLowerCase();
-        knownKeys.add(clean);
-        knownKeys.add(path.basename(clean));
-      }
+      registerKnownReference(c.iconUrl);
     }
 
     for (const u of allUserProfiles) {
-      if (u.avatarUrl) {
-        const clean = cleanStorageKey(u.avatarUrl).toLowerCase();
-        knownKeys.add(clean);
-        knownKeys.add(path.basename(clean));
-      }
+      registerKnownReference(u.avatarUrl);
     }
 
     const activeFiles: any[] = [];
@@ -1117,8 +1354,12 @@ export class AdminMediaService {
     for (const file of diskFiles) {
       const cleanRel = file.relativePath.toLowerCase();
       const baseName = path.basename(file.relativePath).toLowerCase();
+      const mediaIdMatch = cleanRel.match(/med_[a-z0-9]+/);
 
-      const isKnown = knownKeys.has(cleanRel) || knownKeys.has(baseName);
+      const isKnown =
+        knownKeys.has(cleanRel) ||
+        knownBasenames.has(baseName) ||
+        (mediaIdMatch ? knownMediaIds.has(mediaIdMatch[0]) : false);
 
       if (isKnown) {
         activeFiles.push(file);
@@ -1128,6 +1369,7 @@ export class AdminMediaService {
         else if (file.folder === 'banners') reason = 'Unindexed or deleted banner file';
         else if (file.folder === 'ads') reason = 'Orphaned ad listing image';
         else if (file.folder === 'chats') reason = 'Orphaned chat attachment';
+        else if (file.folder === 'users') reason = 'Orphaned user avatar file';
         else if (file.folder === 'trash' || file.folder === 'failed') reason = 'Dead/failed worker artifact';
 
         orphansList.push({

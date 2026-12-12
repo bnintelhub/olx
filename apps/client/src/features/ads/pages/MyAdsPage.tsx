@@ -289,13 +289,11 @@ export const MyAdsPage: React.FC = () => {
       {!isLoading && ads.length > 0 && (
         <div className="space-y-4">
           {ads.map((ad) => {
+            const coverImgObj = ad.images?.find((img) => img.isCover) || ad.images?.[0];
             const rawCover =
-              ad.images?.find((img) => img.isCover)?.url ||
-              ad.images?.find((img) => img.isCover)?.thumbnailUrl ||
-              ad.images?.find((img) => img.isCover)?.displayUrl ||
-              ad.images?.[0]?.url ||
-              ad.images?.[0]?.thumbnailUrl ||
-              ad.images?.[0]?.displayUrl;
+              coverImgObj?.thumbnailUrl ||
+              coverImgObj?.url ||
+              coverImgObj?.displayUrl;
             const coverImage = rawCover ? formatMediaUrl(rawCover) : null;
 
             const isUpdating = updatingId === ad.id;
@@ -312,6 +310,8 @@ export const MyAdsPage: React.FC = () => {
                       <img
                         src={coverImage}
                         alt={ad.title}
+                        loading="lazy"
+                        decoding="async"
                         className="w-full h-full object-cover"
                         onError={(e) => {
                           (e.currentTarget as HTMLElement).style.display = 'none';

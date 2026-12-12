@@ -1,6 +1,13 @@
+import crypto from 'crypto';
 import { FastifyReply, FastifyRequest } from 'fastify';
 import { MediaService } from './media.service';
-import { mediaIdParamSchema } from './media.schema';
+import { MediaCanaryService } from './media-canary.service';
+import { MediaWebhookService } from './media-webhook.service';
+import {
+  clientErrorBeaconSchema,
+  internalRollbackSchema,
+  mediaIdParamSchema,
+} from './media.schema';
 import { AppError } from '../../shared/errors/app-error';
 import { toPublicMediaUrl, toPublicMediaVariants } from '../../shared/utils/media-url.util';
 
@@ -80,6 +87,8 @@ export class MediaController {
 
     const results = stagedUploads.map((item) => {
       const singleUrl = toPublicMediaUrl(item.storageKey || item.variants.url, baseUrl);
+      const rawThumb = item.thumbKey || item.variants?.thumb;
+      const thumbUrl = rawThumb ? toPublicMediaUrl(rawThumb, baseUrl) : undefined;
       return {
         mediaId: item.mediaId,
         status: item.status || 'processing',
@@ -89,8 +98,12 @@ export class MediaController {
         width: item.width ?? null,
         height: item.height ?? null,
         focalPoint: { x: 0.5, y: 0.5 },
-        variants: { url: singleUrl },
+        variants: {
+          url: singleUrl,
+          ...(thumbUrl ? { thumb: thumbUrl } : {}),
+        },
         url: singleUrl,
+        ...(thumbUrl ? { thumbnailUrl: thumbUrl } : {}),
       };
     });
 
@@ -130,6 +143,74 @@ export class MediaController {
     return reply.status(200).send({
       success: true,
       message: 'Media deleted successfully',
+    });
+  }
+
+  // POST /v1/media/client-error - Browser-side failure beacon for Cloudinary-redirected assets
+  static async reportClientError(request: FastifyRequest, reply: FastifyReply) {
+    const parsed = clientErrorBeaconSchema.parse(request.body || {});
+    const result = await MediaCanaryService.recordBrowserErrorBeacon({
+      path: parsed.path,
+      status: parsed.status,
+      error: parsed.error,
+      ipAddress: request.ip,
+    });
+
+    return reply.status(202).send({
+      success: true,
+      data: result,
+    });
+  }
+
+  // POST /v1/media/internal/rollback - Internal webhook called by external health check daemon
+  static async internalRollback(request: FastifyRequest, reply: FastifyReply) {
+    const expectedToken = process.env.MEDIA_INTERNAL_HEALTH_TOKEN;
+    const providedToken = String(request.headers['x-internal-health-token'] || '');
+
+    if (!expectedToken || !providedToken) {
+      throw new AppError(403, 'FORBIDDEN', 'Invalid internal rollback token');
+    }
+
+    const expectedBuf = Buffer.from(expectedToken, 'utf8');
+    const providedBuf = Buffer.from(providedToken, 'utf8');
+    if (expectedBuf.length !== providedBuf.length || !crypto.timingSafeEqual(expectedBuf, providedBuf)) {
+      throw new AppError(403, 'FORBIDDEN', 'Invalid internal rollback token');
+    }
+
+    const body = internalRollbackSchema.parse(request.body || {});
+    const result = await MediaCanaryService.triggerKillSwitch({
+      reason: body.reason,
+      ipAddress: request.ip,
+      markUnhealthy: true,
+    });
+
+    return reply.status(200).send({
+      success: true,
+      data: result,
+    });
+  }
+
+  // POST /v1/webhooks/cloudinary - Signed Cloudinary webhook handler
+  static async handleCloudinaryWebhook(request: FastifyRequest, reply: FastifyReply) {
+    const rawBody =
+      typeof (request as any).rawBody === 'string'
+        ? (request as any).rawBody
+        : JSON.stringify(request.body || {});
+
+    const timestamp = request.headers['x-cld-timestamp'] ? String(request.headers['x-cld-timestamp']) : undefined;
+    const signature = request.headers['x-cld-signature'] ? String(request.headers['x-cld-signature']) : undefined;
+
+    const result = await MediaWebhookService.handleCloudinaryWebhook({
+      rawBody,
+      timestamp,
+      signature,
+      payload: (request.body as Record<string, any>) || {},
+      ipAddress: request.ip,
+    });
+
+    return reply.status(200).send({
+      success: true,
+      data: result,
     });
   }
 }

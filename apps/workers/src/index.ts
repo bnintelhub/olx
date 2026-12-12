@@ -8,6 +8,8 @@ import { startPaymentFulfillmentWorker } from './workers/payment-fulfillment.wor
 import { startPushWorker } from './workers/push.worker';
 import { startFeedWorker } from './workers/feed.worker';
 import { startStorageHousekeeping } from './tasks/cleanup.task';
+import { startMediaOffloadWorker } from './offload-worker';
+import { evaluateAutoThresholdsWithHysteresis } from './tasks/media-offload.tasks';
 
 async function bootstrap() {
   console.log('🚀 Starting OLX Monorepo Background Workers...');
@@ -18,6 +20,17 @@ async function bootstrap() {
   const pushWorker = startPushWorker();
   const feedWorker = startFeedWorker();
   const housekeeping = startStorageHousekeeping();
+  // Run embedded offload worker unless an isolated offload_worker container is explicitly designated
+  const offloadWorker =
+    process.env.SEPARATE_OFFLOAD_WORKER === 'true' ? null : startMediaOffloadWorker();
+  const thresholdTimer =
+    process.env.SEPARATE_OFFLOAD_WORKER === 'true'
+      ? null
+      : setInterval(() => {
+          evaluateAutoThresholdsWithHysteresis().catch((err) => {
+            console.warn('[Threshold Monitor] Warning:', err.message);
+          });
+        }, 10 * 60 * 1000);
 
   // Active Realtime Worker Heartbeat in Redis (TTL: 15s, sent every 5s)
   const redisConnection = getRedisBullConnection();
@@ -51,6 +64,7 @@ async function bootstrap() {
   const shutdown = async (signal: string) => {
     console.log(`\nReceived ${signal}. Shutting down workers gracefully...`);
     clearInterval(heartbeatTimer);
+    if (thresholdTimer) clearInterval(thresholdTimer);
     await heartbeatRedis.del(HEARTBEAT_KEY).catch(() => {});
     await heartbeatRedis.quit().catch(() => {});
     housekeeping.stop();
@@ -60,6 +74,7 @@ async function bootstrap() {
       paymentWorker.close(),
       pushWorker.close(),
       feedWorker.close(),
+      offloadWorker ? offloadWorker.close() : Promise.resolve(),
     ]);
     await closeWorkerRedisClients();
     process.exit(0);

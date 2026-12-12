@@ -145,7 +145,7 @@ export async function evictZeroByteAndGhostMedia(): Promise<number> {
       evictedCount++;
     }
 
-    // 2. Scan READY assets where physical file is missing or 0 bytes on local disk
+    // 2. Scan READY assets for 0-byte files on local disk (skip deleting if disk file is missing to avoid accidental DB wipes on unmounted volumes)
     const readyAssets = await prisma.mediaAsset.findMany({
       where: {
         status: 'READY',
@@ -160,24 +160,21 @@ export async function evictZeroByteAndGhostMedia(): Promise<number> {
       }
 
       const fullPath = storage.getPath(asset.storageKey);
-      let isCorrupt = false;
-
       if (!fs.existsSync(fullPath)) {
-        isCorrupt = true;
-      } else {
-        try {
-          const stat = fs.statSync(fullPath);
-          if (stat.size === 0) isCorrupt = true;
-        } catch {
-          isCorrupt = true;
-        }
+        continue;
       }
 
-      if (isCorrupt) {
+      let isZeroByte = false;
+      try {
+        const stat = fs.statSync(fullPath);
+        if (stat.size === 0) isZeroByte = true;
+      } catch {
+        continue;
+      }
+
+      if (isZeroByte) {
         await prisma.adImage.deleteMany({ where: { mediaAssetId: asset.id } }).catch(() => {});
-        if (fs.existsSync(fullPath)) {
-          await fs.promises.unlink(fullPath).catch(() => {});
-        }
+        await fs.promises.unlink(fullPath).catch(() => {});
         await prisma.mediaAsset.delete({ where: { id: asset.id } }).catch(() => {});
         evictedCount++;
       }

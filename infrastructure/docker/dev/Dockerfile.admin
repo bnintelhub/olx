@@ -6,6 +6,7 @@ WORKDIR /app
 ENV HUSKY=0
 
 COPY pnpm-workspace.yaml package.json pnpm-lock.yaml* turbo.json .npmrc ./
+COPY packages/database ./packages/database
 COPY packages/shared ./packages/shared
 COPY apps/admin ./apps/admin
 

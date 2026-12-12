@@ -1,5 +1,9 @@
 import { Queue, QueueEvents, Job } from 'bullmq';
-import { MediaResource } from '@olx/shared';
+import {
+  MediaResource,
+  MEDIA_OFFLOAD_QUEUE_NAME,
+  MediaOffloadJobPayload,
+} from '@olx/shared';
 import { getRedisBullConnection, isRedisHealthy } from '../config/redis';
 
 export interface MediaProcessJobData {
@@ -20,6 +24,7 @@ export interface MediaJobResult {
   width: number | null;
   height: number | null;
   storageKey: string;
+  thumbKey?: string;
 }
 
 export interface MediaDeadLetterJobData extends MediaProcessJobData {
@@ -93,6 +98,28 @@ export async function queueMediaProcessingJob(data: MediaProcessJobData) {
   });
 }
 
+// Low-priority background offload queue processed by the dedicated offload worker
+export const mediaOffloadQueue = new Queue<MediaOffloadJobPayload>(MEDIA_OFFLOAD_QUEUE_NAME, {
+  connection,
+  skipVersionCheck: true,
+  defaultJobOptions: {
+    attempts: 2,
+    backoff: { type: 'exponential', delay: 5000 },
+    removeOnComplete: { count: 200, age: 7 * 24 * 3600 },
+    removeOnFail: { count: 200, age: 14 * 24 * 3600 },
+  },
+});
+
+mediaOffloadQueue.on('error', (err) => {
+  console.warn('[BullMQ Media Offload Queue] Redis connection warning:', err.message);
+});
+
+export async function queueMediaOffloadJob(data: MediaOffloadJobPayload) {
+  return mediaOffloadQueue.add(`offload:${data.jobType}`, data, {
+    jobId: `${data.migrationJobId}-${Date.now()}`,
+  });
+}
+
 // Waits cleanly within a bounded deadline so listing images serve processed/watermarked bytes immediately
 export async function waitForMediaJob(
   job: Job<MediaProcessJobData> | null | undefined,
@@ -128,6 +155,7 @@ export async function closeMediaQueues(): Promise<void> {
     mediaQueueEvents ? mediaQueueEvents.close() : Promise.resolve(),
     mediaQueue.close(),
     mediaDeadLetterQueue.close(),
+    mediaOffloadQueue.close(),
   ]);
   mediaQueueEvents = null;
 }

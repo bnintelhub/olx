@@ -1,4 +1,7 @@
 export * from './storage.types';
+export * from './storage.driver';
+export * from './disk.driver';
+export * from './cloudinary.driver';
 export * from './local-storage-provider';
 export * from './resolve-media-root';
 

@@ -45,12 +45,12 @@ export const AdCard: React.FC<AdCardProps> = ({
 
   const [imgError, setImgError] = useState(false);
 
-  // Cover image with high quality fallback
+  // Prefer lightweight thumb.webp on listing cards before falling back to full WebP
+  const coverImageObj = ad.images?.find((img) => img.isCover) || ad.images?.[0];
   const rawCover =
-    ad.images?.find((img) => img.isCover)?.url ||
-    ad.images?.find((img) => img.isCover)?.displayUrl ||
-    ad.images?.[0]?.url ||
-    ad.images?.[0]?.displayUrl;
+    coverImageObj?.thumbnailUrl ||
+    coverImageObj?.url ||
+    coverImageObj?.displayUrl;
   const coverImage = rawCover ? formatMediaUrl(rawCover) : null;
 
   const handleCardClick = () => {
@@ -99,6 +99,7 @@ export const AdCard: React.FC<AdCardProps> = ({
             alt={ad.title}
             className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300 ease-out"
             loading="lazy"
+            decoding="async"
             onError={() => setImgError(true)}
           />
         ) : (

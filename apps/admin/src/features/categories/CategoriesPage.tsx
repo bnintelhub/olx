@@ -46,6 +46,7 @@ import {
   useDeleteCategoryMutation,
 } from './hook/useCategoriesMutation';
 import { CategoryItem, CreateCategoryPayload } from './service/categories.service';
+import { formatMediaUrl } from '../../lib/utils';
 
 // Robust category thumbnail with graceful error fallback and automatic retry for async background worker processing
 function CategoryThumbnail({
@@ -57,6 +58,7 @@ function CategoryThumbnail({
   alt: string;
   size?: 'sm' | 'lg';
 }) {
+  const normalizedSrc = useMemo(() => formatMediaUrl(src), [src]);
   const [hasError, setHasError] = useState(false);
   const [retryCount, setRetryCount] = useState(0);
 
@@ -64,7 +66,7 @@ function CategoryThumbnail({
   useEffect(() => {
     setHasError(false);
     setRetryCount(0);
-  }, [src]);
+  }, [normalizedSrc]);
 
   // If worker is still processing variants asynchronously in background, retry after a short delay
   const handleError = () => {
@@ -80,11 +82,11 @@ function CategoryThumbnail({
 
   // Fallback if URL is missing, or not a valid HTTP/data path
   const isInvalidUrl =
-    !src ||
-    (!src.startsWith('http://') &&
-      !src.startsWith('https://') &&
-      !src.startsWith('/') &&
-      !src.startsWith('data:'));
+    !normalizedSrc ||
+    (!normalizedSrc.startsWith('http://') &&
+      !normalizedSrc.startsWith('https://') &&
+      !normalizedSrc.startsWith('/') &&
+      !normalizedSrc.startsWith('data:'));
 
   if (isInvalidUrl || hasError) {
     return (
@@ -100,7 +102,9 @@ function CategoryThumbnail({
 
   // Use cache-busting query parameter upon retry to bypass browser 404 cache while worker writes file
   const imageSrc =
-    retryCount > 0 ? `${src}${src.includes('?') ? '&' : '?'}retry=${retryCount}` : src;
+    retryCount > 0
+      ? `${normalizedSrc}${normalizedSrc.includes('?') ? '&' : '?'}retry=${retryCount}`
+      : normalizedSrc;
 
   return (
     <div
@@ -112,6 +116,8 @@ function CategoryThumbnail({
         key={imageSrc}
         src={imageSrc}
         alt={alt}
+        loading="lazy"
+        decoding="async"
         onError={handleError}
         className="h-full w-full object-cover"
       />
@@ -130,13 +136,15 @@ function DetailModalImage({
   alt: string;
   href?: string | null;
 }) {
+  const normalizedSrc = useMemo(() => formatMediaUrl(src), [src]);
+  const normalizedHref = useMemo(() => formatMediaUrl(href), [href]);
   const [retryCount, setRetryCount] = useState(0);
   const [hasError, setHasError] = useState(false);
 
   useEffect(() => {
     setRetryCount(0);
     setHasError(false);
-  }, [src]);
+  }, [normalizedSrc]);
 
   const handleError = () => {
     if (retryCount < 3) {
@@ -149,10 +157,10 @@ function DetailModalImage({
     }
   };
 
-  const imageSrc = src
+  const imageSrc = normalizedSrc
     ? retryCount > 0
-      ? `${src}${src.includes('?') ? '&' : '?'}retry=${retryCount}`
-      : src
+      ? `${normalizedSrc}${normalizedSrc.includes('?') ? '&' : '?'}retry=${retryCount}`
+      : normalizedSrc
     : null;
 
   return (
@@ -168,9 +176,9 @@ function DetailModalImage({
       ) : (
         <FolderTree className="h-8 w-8 text-muted-foreground/60" />
       )}
-      {href && (
+      {normalizedHref && (
         <a
-          href={href}
+          href={normalizedHref}
           target="_blank"
           rel="noreferrer"
           className="absolute inset-0 bg-black/50 opacity-0 group-hover:opacity-100 transition flex items-center justify-center text-white text-[11px] font-medium gap-1"
@@ -347,7 +355,7 @@ function ImageDropzone({
           }`}
         >
           <img
-            src={currentImageUrl}
+            src={formatMediaUrl(currentImageUrl)}
             alt="Current category icon"
             className="h-14 w-14 rounded-md object-cover border shrink-0 bg-background shadow-xs"
           />

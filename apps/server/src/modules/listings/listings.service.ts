@@ -7,34 +7,11 @@ import { CreateListingInput, UpdateListingInput } from './listings.schema';
 import { processListingImagesJob } from '../../jobs/image-processing.job';
 import { SETTING_DEFAULTS } from '../../config/constants';
 import { RevenueService } from '../revenue/revenue.service';
-import { toPublicMediaUrl, normalizeMediaKey } from '../../shared/utils/media-url.util';
+import { formatAdImage } from '../../shared/utils/media-url.util';
 
 export function formatAdImages(images: any[]): any[] {
   if (!images || !Array.isArray(images)) return [];
-  return images.map((img) => {
-    const asset = img.mediaAsset;
-    const variants = (asset?.variants as any) || (asset?.variantsJson as any) || {};
-    const storageKey = asset?.storageKey || '';
-    const rawKey = variants.url || variants.image || storageKey || img.url || img.originalUrl || '';
-    const singleUrl = toPublicMediaUrl(rawKey);
-
-    const formattedAsset = asset
-      ? {
-          ...asset,
-          sizeBytes: asset.sizeBytes != null ? Number(asset.sizeBytes) : 0,
-        }
-      : undefined;
-
-    return {
-      ...img,
-      mediaAsset: formattedAsset,
-      mediaId: img.mediaAssetId || img.mediaId || null,
-      url: singleUrl,
-      originalUrl: singleUrl,
-      displayUrl: singleUrl,
-      thumbnailUrl: singleUrl,
-    };
-  });
+  return images.map(formatAdImage);
 }
 
 export class ListingsService {

@@ -127,6 +127,226 @@ export async function adminRoutes(fastify: FastifyInstance) {
     AdminMediaController.getOverview
   );
   fastify.get(
+    '/media/settings',
+    {
+      preHandler: [
+        fastify.authenticate,
+        authorizeRoles(UserRole.SUPER_ADMIN, UserRole.ADMIN),
+        requirePermission(Permissions.SETTINGS_READ),
+      ],
+    },
+    AdminMediaController.getSettings
+  );
+  fastify.patch(
+    '/media/settings',
+    {
+      preHandler: [
+        fastify.authenticate,
+        authorizeRoles(UserRole.SUPER_ADMIN, UserRole.ADMIN),
+        requirePermission(Permissions.SETTINGS_MANAGE),
+      ],
+    },
+    AdminMediaController.updateSettings
+  );
+  fastify.get(
+    '/media/credentials',
+    {
+      preHandler: [
+        fastify.authenticate,
+        authorizeRoles(UserRole.SUPER_ADMIN, UserRole.ADMIN),
+        requirePermission(Permissions.SETTINGS_READ),
+      ],
+    },
+    AdminMediaController.getCredentials
+  );
+  fastify.put(
+    '/media/credentials',
+    {
+      preHandler: [
+        fastify.authenticate,
+        authorizeRoles(UserRole.SUPER_ADMIN, UserRole.ADMIN),
+        requirePermission(Permissions.SETTINGS_MANAGE),
+      ],
+    },
+    AdminMediaController.saveCredentials
+  );
+  fastify.post(
+    '/media/credentials/test',
+    {
+      preHandler: [
+        fastify.authenticate,
+        authorizeRoles(UserRole.SUPER_ADMIN, UserRole.ADMIN),
+        requirePermission(Permissions.SETTINGS_MANAGE),
+      ],
+    },
+    AdminMediaController.testCredentialsConnection
+  );
+  fastify.post(
+    '/media/credentials/rotate',
+    {
+      preHandler: [
+        fastify.authenticate,
+        authorizeRoles(UserRole.SUPER_ADMIN, UserRole.ADMIN),
+        requirePermission(Permissions.SETTINGS_MANAGE),
+      ],
+    },
+    AdminMediaController.rotateCredentials
+  );
+  fastify.get(
+    '/media/offload/health',
+    {
+      preHandler: [
+        fastify.authenticate,
+        authorizeRoles(UserRole.SUPER_ADMIN, UserRole.ADMIN),
+        requirePermission(Permissions.SETTINGS_READ),
+      ],
+    },
+    AdminMediaController.getOffloadHealth
+  );
+  fastify.post(
+    '/media/offload/jobs/preview',
+    {
+      preHandler: [
+        fastify.authenticate,
+        authorizeRoles(UserRole.SUPER_ADMIN, UserRole.ADMIN),
+        requirePermission(Permissions.SETTINGS_READ),
+      ],
+    },
+    AdminMediaController.previewMigrationJob
+  );
+  fastify.get(
+    '/media/offload/jobs',
+    {
+      preHandler: [
+        fastify.authenticate,
+        authorizeRoles(UserRole.SUPER_ADMIN, UserRole.ADMIN),
+        requirePermission(Permissions.SETTINGS_READ),
+      ],
+    },
+    AdminMediaController.listMigrationJobs
+  );
+  fastify.post(
+    '/media/offload/jobs',
+    {
+      preHandler: [
+        fastify.authenticate,
+        authorizeRoles(UserRole.SUPER_ADMIN, UserRole.ADMIN),
+        requirePermission(Permissions.SETTINGS_MANAGE),
+      ],
+    },
+    AdminMediaController.startMigrationJob
+  );
+  fastify.post(
+    '/media/offload/jobs/:id/control',
+    {
+      preHandler: [
+        fastify.authenticate,
+        authorizeRoles(UserRole.SUPER_ADMIN, UserRole.ADMIN),
+        requirePermission(Permissions.SETTINGS_MANAGE),
+      ],
+    },
+    AdminMediaController.controlMigrationJob
+  );
+  fastify.get(
+    '/media/offload/folders',
+    {
+      preHandler: [
+        fastify.authenticate,
+        authorizeRoles(UserRole.SUPER_ADMIN, UserRole.ADMIN),
+        requirePermission(Permissions.SETTINGS_READ),
+      ],
+    },
+    AdminMediaController.getFolders
+  );
+  fastify.get(
+    '/media/offload/explorer',
+    {
+      preHandler: [
+        fastify.authenticate,
+        authorizeRoles(UserRole.SUPER_ADMIN, UserRole.ADMIN),
+        requirePermission(Permissions.SETTINGS_READ),
+      ],
+    },
+    AdminMediaController.getExplorer
+  );
+  fastify.get(
+    '/media/offload/folders/assets',
+    {
+      preHandler: [
+        fastify.authenticate,
+        authorizeRoles(UserRole.SUPER_ADMIN, UserRole.ADMIN),
+        requirePermission(Permissions.SETTINGS_READ),
+      ],
+    },
+    AdminMediaController.getFolderAssets
+  );
+  fastify.post(
+    '/media/offload/folders/move',
+    {
+      preHandler: [
+        fastify.authenticate,
+        authorizeRoles(UserRole.SUPER_ADMIN, UserRole.ADMIN),
+        requirePermission(Permissions.SETTINGS_MANAGE),
+      ],
+    },
+    AdminMediaController.moveFolderOrFile
+  );
+  fastify.post(
+    '/media/offload/assets/bulk',
+    {
+      preHandler: [
+        fastify.authenticate,
+        authorizeRoles(UserRole.SUPER_ADMIN, UserRole.ADMIN),
+        requirePermission(Permissions.SETTINGS_MANAGE),
+      ],
+    },
+    AdminMediaController.bulkAssetAction
+  );
+  fastify.post(
+    '/media/offload/canary/sync',
+    {
+      preHandler: [
+        fastify.authenticate,
+        authorizeRoles(UserRole.SUPER_ADMIN, UserRole.ADMIN),
+        requirePermission(Permissions.SETTINGS_MANAGE),
+      ],
+    },
+    AdminMediaController.syncCanaryConfig
+  );
+  fastify.post(
+    '/media/offload/canary/kill-switch',
+    {
+      preHandler: [
+        fastify.authenticate,
+        authorizeRoles(UserRole.SUPER_ADMIN, UserRole.ADMIN),
+        requirePermission(Permissions.SETTINGS_MANAGE),
+      ],
+    },
+    AdminMediaController.triggerKillSwitch
+  );
+  fastify.post(
+    '/media/offload/transform-preview',
+    {
+      preHandler: [
+        fastify.authenticate,
+        authorizeRoles(UserRole.SUPER_ADMIN, UserRole.ADMIN),
+        requirePermission(Permissions.SETTINGS_MANAGE),
+      ],
+    },
+    AdminMediaController.previewTransformations
+  );
+  fastify.get(
+    '/media/offload/audit-logs',
+    {
+      preHandler: [
+        fastify.authenticate,
+        authorizeRoles(UserRole.SUPER_ADMIN, UserRole.ADMIN),
+        requirePermission(Permissions.AUDIT_READ),
+      ],
+    },
+    AdminMediaController.getOffloadAuditLogs
+  );
+  fastify.get(
     '/media',
     { preHandler: [fastify.authenticate, authorizeRoles(UserRole.SUPER_ADMIN, UserRole.ADMIN)] },
     AdminMediaController.getAllMedia

@@ -5,7 +5,7 @@ import { prisma } from '../../config/prisma';
 import { AdStatus, Prisma } from '@prisma/client';
 import { SearchParams } from './search.schema';
 import { getCache, setCache } from '../../config/redis';
-import { toPublicMediaUrl } from '../../shared/utils/media-url.util';
+import { formatAdImage, toPublicMediaUrl } from '../../shared/utils/media-url.util';
 import {
   parseSearchQuery,
   buildTokenWhereConditions,
@@ -16,30 +16,7 @@ import {
 function formatSearchAdImages(ads: any[]): any[] {
   return ads.map((ad) => ({
     ...ad,
-    images: (ad.images || []).map((img: any) => {
-      const asset = img.mediaAsset;
-      const variants = (asset?.variants as any) || (asset?.variantsJson as any) || {};
-      const storageKey = asset?.storageKey || '';
-      const rawKey = variants.url || variants.image || storageKey || img.url || img.originalUrl || '';
-      const singleUrl = toPublicMediaUrl(rawKey);
-
-      const formattedAsset = asset
-        ? {
-            ...asset,
-            sizeBytes: asset.sizeBytes != null ? Number(asset.sizeBytes) : 0,
-          }
-        : undefined;
-
-      return {
-        ...img,
-        mediaAsset: formattedAsset,
-        mediaId: img.mediaAssetId || img.mediaId || null,
-        url: singleUrl,
-        originalUrl: singleUrl,
-        displayUrl: singleUrl,
-        thumbnailUrl: singleUrl,
-      };
-    }),
+    images: (ad.images || []).map(formatAdImage),
   }));
 }
 

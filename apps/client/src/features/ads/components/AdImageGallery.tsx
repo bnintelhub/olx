@@ -211,6 +211,7 @@ export const AdImageGallery: React.FC<AdImageGalleryProps> = ({ images, title })
                       alt={`${title} - Photo ${index + 1}`}
                       className="w-full h-full object-contain pointer-events-none transition-transform duration-300"
                       loading={index === 0 ? 'eager' : 'lazy'}
+                      decoding="async"
                       onLoad={() => {
                         if (index === 0) setFirstImageLoaded(true);
                       }}
@@ -273,7 +274,7 @@ export const AdImageGallery: React.FC<AdImageGalleryProps> = ({ images, title })
         <div className="flex items-center gap-2 overflow-x-auto pb-1.5 pt-0.5 scrollbar-thin">
           {imageList.map((img, idx) => {
             const isSelected = idx === currentIndex;
-            const rawThumb = img.url || img.thumbnailUrl || img.displayUrl || img.originalUrl || '';
+            const rawThumb = img.thumbnailUrl || img.url || img.displayUrl || img.originalUrl || '';
             const thumbUrl = formatMediaUrl(rawThumb);
             return (
               <button
@@ -292,6 +293,7 @@ export const AdImageGallery: React.FC<AdImageGalleryProps> = ({ images, title })
                   alt={`Thumbnail ${idx + 1}`}
                   className="w-full h-full object-cover"
                   loading="lazy"
+                  decoding="async"
                 />
               </button>
             );

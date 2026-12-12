@@ -178,6 +178,8 @@ export const AllCategoriesModal: React.FC<AllCategoriesModalProps> = ({
                             <img
                               src={imgUrl!}
                               alt={cat.name}
+                              loading="lazy"
+                              decoding="async"
                               className="max-h-full max-w-full object-contain"
                               onError={() => setFailedImages((prev) => ({ ...prev, [cat.id]: true }))}
                             />

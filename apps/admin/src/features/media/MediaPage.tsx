@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Card } from '../../components/ui/card';
 import { Badge } from '../../components/ui/badge';
 import { Button } from '../../components/ui/button';
@@ -31,6 +31,11 @@ import {
   Server,
   BarChart3,
   PieChart as PieIcon,
+  Cloud,
+  FolderTree,
+  Sliders,
+  Activity,
+  Settings2,
 } from 'lucide-react';
 import {
   ResponsiveContainer,
@@ -63,21 +68,71 @@ import {
   useCleanupOrphansMutation,
   useSyncBannerMediaMutation,
   useCleanupDiskOrphansMutation,
+  useBulkAssetActionMutation,
 } from './hook/useMediaMutation';
 import { MediaItem, MediaEntityScope } from './service/media.service';
 import { formatMediaUrl } from '../../lib/utils';
+import { MediaHealthTab } from './components/MediaHealthTab';
+import { MediaFoldersTab } from './components/MediaFoldersTab';
+import { MediaOptimizationTab } from './components/MediaOptimizationTab';
+import { MediaOffloadControlTab } from './components/MediaOffloadControlTab';
+import { MediaActivityLogTab } from './components/MediaActivityLogTab';
+
+const MEDIA_UI_PREFS_KEY = 'olx_admin_media_prefs_v1';
+
+type MediaTabKey = 'overview' | 'assets' | 'folders' | 'optimization' | 'offload' | 'activity';
+
+interface StoredMediaPrefs {
+  activeTab?: MediaTabKey;
+  viewMode?: 'grid' | 'table';
+  gridColumns?: number;
+}
+
+function readStoredMediaPrefs(): StoredMediaPrefs {
+  try {
+    const raw = typeof window !== 'undefined' ? window.localStorage.getItem(MEDIA_UI_PREFS_KEY) : null;
+    if (!raw) return {};
+    return JSON.parse(raw) || {};
+  } catch {
+    return {};
+  }
+}
 
 export function MediaPage() {
+  const initialPrefs = readStoredMediaPrefs();
+  const [activeTab, setActiveTab] = useState<MediaTabKey>(
+    initialPrefs.activeTab || 'overview'
+  );
+
   // Query parameters state
   const [page, setPage] = useState(1);
   const [limit] = useState(20);
   const [selectedScope, setSelectedScope] = useState<string>('ALL');
   const [selectedStatus, setSelectedStatus] = useState<string>('ALL');
+  const [selectedStorage, setSelectedStorage] = useState<'ALL' | 'disk' | 'both' | 'cloudinary'>('ALL');
   const [searchQuery, setSearchQuery] = useState('');
-  const [viewMode, setViewMode] = useState<'grid' | 'table'>('grid');
+  const [viewMode, setViewMode] = useState<'grid' | 'table'>(
+    initialPrefs.viewMode === 'table' ? 'table' : 'grid'
+  );
+  const [selectedAssetIds, setSelectedAssetIds] = useState<string[]>([]);
 
   // Column selection state (4-5 images in row default for grid, column visibility for table)
-  const [gridColumns, setGridColumns] = useState<number>(4);
+  const [gridColumns, setGridColumns] = useState<number>(
+    initialPrefs.gridColumns && [3, 4, 5].includes(initialPrefs.gridColumns)
+      ? initialPrefs.gridColumns
+      : 4
+  );
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(
+        MEDIA_UI_PREFS_KEY,
+        JSON.stringify({ activeTab, viewMode, gridColumns })
+      );
+    } catch {
+      // Ignore storage quota exceptions
+    }
+  }, [activeTab, viewMode, gridColumns]);
   const [visibleColumns, setVisibleColumns] = useState({
     preview: true,
     name: true,
@@ -113,6 +168,7 @@ export function MediaPage() {
     limit,
     scope: selectedScope,
     status: selectedStatus,
+    storage: selectedStorage,
     search: searchQuery,
   });
 
@@ -125,6 +181,19 @@ export function MediaPage() {
   const cleanupMutation = useCleanupOrphansMutation();
   const syncBannersMutation = useSyncBannerMediaMutation();
   const cleanupDiskOrphansMutation = useCleanupDiskOrphansMutation();
+  const bulkActionMutation = useBulkAssetActionMutation();
+
+  const toggleSelectAsset = (id: string) => {
+    setSelectedAssetIds((prev) =>
+      prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id]
+    );
+  };
+
+  const handleBulkAction = async (action: 'copy-to-cloud' | 'restore-to-disk' | 'delete') => {
+    if (selectedAssetIds.length === 0) return;
+    await bulkActionMutation.mutateAsync({ ids: selectedAssetIds, action });
+    setSelectedAssetIds([]);
+  };
 
   const handleRefresh = () => {
     refetchOverview();
@@ -240,7 +309,46 @@ export function MediaPage() {
         </div>
       </div>
 
-      {/* KPI Stats Summary Cards */}
+      {/* Sub-page Navigation Tabs */}
+      <div className="flex items-center gap-1.5 border-b pb-2 overflow-x-auto no-scrollbar">
+        {([
+          { id: 'overview', label: 'Overview & Health', icon: Server },
+          { id: 'assets', label: 'Assets', icon: ImageIcon },
+          { id: 'folders', label: 'Folders', icon: FolderTree },
+          { id: 'optimization', label: 'Optimization', icon: Sliders },
+          { id: 'offload', label: 'Storage & Offload', icon: Cloud },
+          { id: 'activity', label: 'Activity Log', icon: Activity },
+        ] as const).map((tab) => {
+          const Icon = tab.icon;
+          const isActive = activeTab === tab.id;
+          return (
+            <button
+              key={tab.id}
+              type="button"
+              onClick={() => setActiveTab(tab.id)}
+              className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium transition whitespace-nowrap cursor-pointer ${
+                isActive
+                  ? 'bg-primary text-primary-foreground font-semibold shadow-xs'
+                  : 'text-muted-foreground hover:bg-muted hover:text-foreground'
+              }`}
+            >
+              <Icon className="h-3.5 w-3.5" />
+              <span>{tab.label}</span>
+            </button>
+          );
+        })}
+      </div>
+
+      {activeTab === 'folders' && <MediaFoldersTab onInspectAsset={(id) => setPreviewMediaId(id)} />}
+      {activeTab === 'optimization' && <MediaOptimizationTab />}
+      {activeTab === 'offload' && <MediaOffloadControlTab />}
+      {activeTab === 'activity' && <MediaActivityLogTab />}
+
+      {activeTab === 'overview' && (
+        <div className="space-y-6">
+          <MediaHealthTab />
+
+          {/* KPI Stats Summary Cards */}
       <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
         {/* Card 1: Total Catalog Assets */}
         <Card className="p-4 flex items-center justify-between shadow-xs">
@@ -452,23 +560,113 @@ export function MediaPage() {
             </div>
           </div>
 
-          <div className="mt-4 pt-3 border-t grid grid-cols-2 gap-2 text-[11px] bg-muted/40 p-2.5 rounded-lg">
-            <div>
-              <span className="text-muted-foreground block text-[10px]">Volume Mount:</span>
-              <span className="font-mono font-semibold text-foreground">/data/olx-media</span>
-            </div>
-            <div>
-              <span className="text-muted-foreground block text-[10px]">Sharp Optimization:</span>
-              <span className="font-semibold text-emerald-600">4 WebP Variants / Image</span>
+          <div className="mt-4 pt-3 border-t space-y-2.5">
+            {overview?.storageShareSummary && (
+              <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] bg-muted/40 px-2.5 py-2 rounded-lg">
+                <span className="font-semibold text-foreground">
+                  Local Disk: {overview.storageShareSummary.localPercent}% ({overview.storageShareSummary.localCount.toLocaleString()})
+                </span>
+                <span className="font-semibold text-sky-600">
+                  Cloud: {overview.storageShareSummary.cloudPercent}% ({overview.storageShareSummary.cloudCount.toLocaleString()})
+                </span>
+              </div>
+            )}
+
+            {overview?.storageShareByScope && overview.storageShareByScope.length > 0 && (
+              <div className="max-h-36 overflow-y-auto border rounded-md">
+                <table className="w-full text-left text-[11px]">
+                  <thead className="bg-muted/50 text-muted-foreground">
+                    <tr>
+                      <th className="px-2 py-1">Scope</th>
+                      <th className="px-2 py-1 text-right">Local</th>
+                      <th className="px-2 py-1 text-right">Cloud</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y">
+                    {overview.storageShareByScope.map((row) => (
+                      <tr key={row.scope}>
+                        <td className="px-2 py-1 font-medium text-foreground">{row.name}</td>
+                        <td className="px-2 py-1 text-right font-mono">{row.localCount} ({row.localPercent}%)</td>
+                        <td className="px-2 py-1 text-right font-mono text-sky-600">{row.cloudCount} ({row.cloudPercent}%)</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+
+            <div className="grid grid-cols-2 gap-2 text-[11px] bg-muted/40 p-2.5 rounded-lg">
+              <div>
+                <span className="text-muted-foreground block text-[10px]">Volume Mount:</span>
+                <span className="font-mono font-semibold text-foreground">/data/olx-media</span>
+              </div>
+              <div>
+                <span className="text-muted-foreground block text-[10px]">Sharp Optimization:</span>
+                <span className="font-semibold text-emerald-600">
+                  {overview?.optimizationTier?.tier || 'Resource-Aware WebP'}
+                </span>
+              </div>
             </div>
           </div>
         </Card>
       </div>
+        </div>
+      )}
 
-      {/* Filter Tabs, Search Bar, and Controls */}
-      <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between border-b pb-3">
+      {activeTab === 'assets' && (
+        <div className="space-y-4">
+          {selectedAssetIds.length > 0 && (
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-primary/30 bg-primary/5 px-4 py-2 text-xs">
+              <span className="font-semibold text-foreground">
+                {selectedAssetIds.length} asset(s) selected
+              </span>
+              <div className="flex items-center gap-2 flex-wrap">
+                <Button
+                  size="sm"
+                  variant="outline"
+                  className="h-7 text-xs gap-1"
+                  disabled={bulkActionMutation.isPending}
+                  onClick={() => handleBulkAction('copy-to-cloud')}
+                >
+                  <Cloud className="h-3 w-3" />
+                  <span>Copy to Cloud</span>
+                </Button>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  className="h-7 text-xs gap-1"
+                  disabled={bulkActionMutation.isPending}
+                  onClick={() => handleBulkAction('restore-to-disk')}
+                >
+                  <HardDrive className="h-3 w-3" />
+                  <span>Restore to Disk</span>
+                </Button>
+                <Button
+                  size="sm"
+                  variant="destructive"
+                  className="h-7 text-xs gap-1"
+                  disabled={bulkActionMutation.isPending}
+                  onClick={() => handleBulkAction('delete')}
+                >
+                  <Trash2 className="h-3 w-3" />
+                  <span>Delete</span>
+                </Button>
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  className="h-7 text-xs"
+                  onClick={() => setSelectedAssetIds([])}
+                >
+                  Clear
+                </Button>
+              </div>
+            </div>
+          )}
+
+          {/* Responsive Filter Toolbar (Row 1: Wrappable Scope Pills, Row 2: Filters & Persistent Layout Controls) */}
+      <div className="flex flex-col gap-3 border-b pb-3">
         {/* Scope Tabs */}
-        <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar">
+        <div className="flex items-center gap-1.5 flex-wrap">
           {[
             { id: 'ALL', label: 'All Scopes' },
             { id: 'LISTING', label: 'Listing Ads' },
@@ -495,8 +693,22 @@ export function MediaPage() {
           ))}
         </div>
 
-        {/* Status Dropdown, Search, and View Mode Toggle */}
-        <div className="flex items-center gap-2 flex-wrap">
+        {/* Status Dropdown, Storage Filter, Search, and View Mode Toggle */}
+        <div className="flex items-center justify-between gap-2 flex-wrap">
+          <select
+            value={selectedStorage}
+            onChange={(e) => {
+              setSelectedStorage(e.target.value as 'ALL' | 'disk' | 'both' | 'cloudinary');
+              setPage(1);
+            }}
+            className="h-8 text-xs rounded-md border border-input bg-background px-2.5 text-foreground focus:outline-none focus:ring-1 focus:ring-ring"
+          >
+            <option value="ALL">All Storages</option>
+            <option value="disk">Disk Only</option>
+            <option value="both">Both (Disk + Cloud)</option>
+            <option value="cloudinary">Cloud Only</option>
+          </select>
+
           <select
             value={selectedStatus}
             onChange={(e) => {
@@ -704,7 +916,8 @@ export function MediaPage() {
                     <span className="text-[10px] font-medium">Failed</span>
                   </div>
                 ) : (() => {
-                  const itemUrl = item.url || item.thumbnailUrl || item.displayUrl || (item.variants && (item.variants.url || Object.values(item.variants)[0])) || item.diskPath;
+                  // Bandwidth efficiency: always prefer lightweight thumbnail over full-resolution asset in grids
+                  const itemUrl = item.thumbnailUrl || item.variants?.thumb || item.displayUrl || item.url || (item.variants && Object.values(item.variants)[0]) || item.diskPath;
                   return itemUrl ? (
                     <>
                       <img
@@ -712,6 +925,7 @@ export function MediaPage() {
                         alt={item.originalName}
                         className="h-full w-full object-cover group-hover:scale-105 transition-transform duration-300"
                         loading="lazy"
+                        decoding="async"
                         onError={(e) => {
                           (e.target as HTMLElement).style.display = 'none';
                           const parent = (e.target as HTMLElement).parentElement;
@@ -732,8 +946,18 @@ export function MediaPage() {
                   );
                 })()}
 
-                {/* Status Badge */}
-                <div className="absolute top-2 left-2">
+                {/* Selection Checkbox & Status Badge */}
+                <div className="absolute top-2 left-2 flex items-center gap-1.5">
+                  <input
+                    type="checkbox"
+                    checked={selectedAssetIds.includes(item.id)}
+                    onChange={(e) => {
+                      e.stopPropagation();
+                      toggleSelectAsset(item.id);
+                    }}
+                    onClick={(e) => e.stopPropagation()}
+                    className="h-3.5 w-3.5 rounded border-border accent-primary cursor-pointer"
+                  />
                   <Badge
                     variant={item.fileSize <= 0 || item.status === 'FAILED' ? 'destructive' : item.status === 'READY' ? 'default' : 'secondary'}
                     className="text-[10px] font-semibold uppercase tracking-wider px-1.5 py-0.5"
@@ -812,6 +1036,16 @@ export function MediaPage() {
           <table className="w-full min-w-[720px] text-left text-xs">
             <thead className="bg-muted/50 border-b text-muted-foreground font-semibold">
               <tr>
+                <th className="p-3 w-8">
+                  <input
+                    type="checkbox"
+                    checked={listData.items.length > 0 && listData.items.every((i) => selectedAssetIds.includes(i.id))}
+                    onChange={(e) =>
+                      setSelectedAssetIds(e.target.checked ? listData.items.map((i) => i.id) : [])
+                    }
+                    className="h-3.5 w-3.5 rounded border-border accent-primary cursor-pointer"
+                  />
+                </th>
                 {visibleColumns.preview && <th className="p-3">Preview</th>}
                 {visibleColumns.name && <th className="p-3">File Name / ID</th>}
                 {visibleColumns.uploader && <th className="p-3">Uploader</th>}
@@ -826,6 +1060,14 @@ export function MediaPage() {
             <tbody className="divide-y">
               {listData.items.map((item) => (
                 <tr key={item.id} className="hover:bg-muted/20 transition-colors">
+                  <td className="p-3">
+                    <input
+                      type="checkbox"
+                      checked={selectedAssetIds.includes(item.id)}
+                      onChange={() => toggleSelectAsset(item.id)}
+                      className="h-3.5 w-3.5 rounded border-border accent-primary cursor-pointer"
+                    />
+                  </td>
                   {visibleColumns.preview && (
                     <td className="p-3">
                       <div
@@ -841,11 +1083,14 @@ export function MediaPage() {
                             <AlertTriangle className="h-4 w-4" />
                           </div>
                         ) : (() => {
-                          const itemUrl = item.url || item.thumbnailUrl || item.displayUrl || (item.variants && (item.variants.url || Object.values(item.variants)[0])) || item.diskPath;
+                          // Bandwidth efficiency: prefer lightweight thumbnail for 40x40 table previews
+                          const itemUrl = item.thumbnailUrl || item.variants?.thumb || item.displayUrl || item.url || (item.variants && Object.values(item.variants)[0]) || item.diskPath;
                           return itemUrl ? (
                             <img
                               src={formatMediaUrl(itemUrl)}
                               alt=""
+                              loading="lazy"
+                              decoding="async"
                               className="h-full w-full object-cover"
                               onError={(e) => {
                                 (e.target as HTMLElement).style.display = 'none';
@@ -970,6 +1215,8 @@ export function MediaPage() {
               Next
             </Button>
           </div>
+        </div>
+      )}
         </div>
       )}
 
@@ -1197,6 +1444,28 @@ export function MediaPage() {
                       {detailData.diskPath}
                     </div>
                   </div>
+                  {(detailData.cloudOriginMasked || detailData.cloudinaryUrl || detailData.cloudPublicId) && (
+                    <div className="p-2.5 bg-sky-500/5 space-y-1">
+                      <span className="text-sky-700 dark:text-sky-300 block text-[11px] font-medium">
+                        Cloud Origin ({detailData.cloudOriginMasked || detailData.cloudPublicId}
+                        {detailData.cloudVersion ? ` · v${detailData.cloudVersion}` : ''})
+                      </span>
+                      {detailData.cloudinaryUrl ? (
+                        <a
+                          href={detailData.cloudinaryUrl}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="font-mono text-[11px] text-sky-600 hover:underline break-all block"
+                        >
+                          {detailData.cloudinaryUrl}
+                        </a>
+                      ) : (
+                        <span className="text-[11px] text-muted-foreground block">
+                          Direct CDN origin locked. Delivered exclusively via <code className="font-mono">{detailData.url}</code>
+                        </span>
+                      )}
+                    </div>
+                  )}
                 </div>
               </div>
 

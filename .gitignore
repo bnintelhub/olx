@@ -56,3 +56,4 @@ Production-checklist.md
 # Local testing Compose & compact k8s/k3s Dockerfiles
 docker-compose.testing.yml
 infrastructure/docker/testing/
+infrastructure/nginx/media/reload.signal
